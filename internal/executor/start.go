@@ -17,11 +17,14 @@ type Paths struct {
 	SocketDir string
 }
 
-// DefaultPaths are the production locations; nothing overrides them.
-var DefaultPaths = Paths{
-	Conf:      "/etc/warden-executor/executor.conf",
-	Seed:      "/etc/warden-executor/result-key.seed",
-	SocketDir: "/run/warden-executor",
+// DefaultPaths returns the production locations. It is a function over
+// constants, not a variable, so no linked package can redirect them.
+func DefaultPaths() Paths {
+	return Paths{
+		Conf:      "/etc/warden-executor/executor.conf",
+		Seed:      "/etc/warden-executor/result-key.seed",
+		SocketDir: "/run/warden-executor",
+	}
 }
 
 // State is what the executor loaded at start. A nil Key or Conf means that

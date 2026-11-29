@@ -102,15 +102,31 @@ func (k *Key) Fingerprint() string { return hex.EncodeToString(k.keyID[:]) }
 func (k Key) String() string   { return "resultkey(" + hex.EncodeToString(k.keyID[:]) + ")" }
 func (k Key) GoString() string { return k.String() }
 
-// Sign signs a body the executor built, under one of the three reply
-// domains only: there is no way to sign under any other domain (R36).
-func (k *Key) Sign(domain string, body proto.Message) (*wardenv1.SignedDocument, error) {
+// SignResult signs an envelope result body (§4.6.1).
+func (k *Key) SignResult(body *wardenv1.ExecutorResultBody) (*wardenv1.SignedDocument, error) {
+	return k.sign(DomainResult, body)
+}
+
+// SignTrustResult signs a trust-document result body (§4.6.2).
+func (k *Key) SignTrustResult(body *wardenv1.TrustInstallResultBody) (*wardenv1.SignedDocument, error) {
+	return k.sign(DomainTrustResult, body)
+}
+
+// SignStatus signs a status body (§4.7).
+func (k *Key) SignStatus(body *wardenv1.ExecutorStatusBody) (*wardenv1.SignedDocument, error) {
+	return k.sign(DomainStatus, body)
+}
+
+// sign is reachable only through the three typed methods above, so each
+// domain is bound to its body type and nothing else can be signed (R36).
+// The domain check stays as a second guard.
+func (k *Key) sign(domain string, body proto.Message) (*wardenv1.SignedDocument, error) {
 	switch domain {
 	case DomainResult, DomainTrustResult, DomainStatus:
 	default:
 		return nil, fmt.Errorf("refusing to sign under domain %q", domain)
 	}
-	if body == nil {
+	if body == nil || !body.ProtoReflect().IsValid() {
 		return nil, errors.New("refusing to sign a nil body")
 	}
 	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(body)

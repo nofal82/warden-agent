@@ -68,6 +68,12 @@ func cancelled() context.Context {
 	return ctx
 }
 
+func TestProductionPolicy(t *testing.T) {
+	if got := productionPolicy(); got != (rootfile.Policy{UID: 0, Top: "/"}) {
+		t.Fatalf("production policy %+v, want {UID:0 Top:/}", got)
+	}
+}
+
 func TestRunRefusesArguments(t *testing.T) {
 	p, paths := tree(t)
 	if got := run(cancelled(), []string{"--config=/tmp/x"}, p, paths, bytes.NewReader(make([]byte, 16))); got != 2 {

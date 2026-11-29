@@ -23,8 +23,8 @@ func TestDefaultPaths(t *testing.T) {
 		Seed:      "/etc/warden-executor/result-key.seed",
 		SocketDir: "/run/warden-executor",
 	}
-	if DefaultPaths != want {
-		t.Fatalf("DefaultPaths %+v, want %+v", DefaultPaths, want)
+	if DefaultPaths() != want {
+		t.Fatalf("DefaultPaths %+v, want %+v", DefaultPaths(), want)
 	}
 }
 

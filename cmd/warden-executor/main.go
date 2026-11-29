@@ -20,11 +20,15 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	code := run(ctx, os.Args[1:], rootfile.Policy{UID: 0, Top: "/"}, executor.DefaultPaths, rand.Reader)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM) // R34: SIGTERM is the stop signal
+	code := run(ctx, os.Args[1:], productionPolicy(), executor.DefaultPaths(), rand.Reader)
 	stop()
 	os.Exit(code)
 }
+
+// productionPolicy: every executor file and directory is owned by root,
+// checked from "/" down (action-envelope R10).
+func productionPolicy() rootfile.Policy { return rootfile.Policy{UID: 0, Top: "/"} }
 
 // run returns the exit code. It is separate from main so tests can drive
 // it with a temporary root and their own uid.

@@ -45,7 +45,10 @@ func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) 
 	}
 	defer closeQuietly(dir)
 	// Refuse a FIFO or device before opening it, so the open itself has no
-	// side effect; the descriptor is checked again after the open.
+	// side effect; the descriptor is checked again after the open. Between
+	// this stat and the open only root can swap the entry, because its
+	// directory was checked to be root-owned and 0700; a device swapped in
+	// by root could still be opened once (accepted, security review #74).
 	var pre unix.Stat_t
 	if err := unix.Fstatat(int(dir.Fd()), filepath.Base(path), &pre, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return nil, unsafef("stat %s: %v", path, err)

@@ -85,7 +85,7 @@ func TestGoldenPublicKey(t *testing.T) {
 func TestGoldenSignedMessage(t *testing.T) {
 	k := mustKey(t)
 	body := goldenBody()
-	doc, err := k.Sign(DomainResult, body)
+	doc, err := k.sign(DomainResult, body)
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestSignAllowedDomainsVerifyOnlyUnderOwnDomain(t *testing.T) {
 	domains := []string{DomainResult, DomainTrustResult, DomainStatus}
 	other := otherDomains()
 	for _, d := range domains {
-		doc, err := k.Sign(d, goldenBody())
+		doc, err := k.sign(d, goldenBody())
 		if err != nil {
 			t.Fatalf("Sign(%q): %v", d, err)
 		}
@@ -179,7 +179,7 @@ func TestSignForbiddenDomains(t *testing.T) {
 		strings.Repeat("a", 10240),
 	}...)
 	for _, d := range cases {
-		doc, err := k.Sign(d, goldenBody())
+		doc, err := k.sign(d, goldenBody())
 		if err == nil {
 			t.Fatalf("Sign accepted domain %q", d)
 		}
@@ -191,22 +191,22 @@ func TestSignForbiddenDomains(t *testing.T) {
 
 func TestSignNilBody(t *testing.T) {
 	k := mustKey(t)
-	if doc, err := k.Sign(DomainResult, nil); err == nil || doc != nil {
+	if doc, err := k.sign(DomainResult, nil); err == nil || doc != nil {
 		t.Fatal("nil body accepted")
 	}
 	var typedNil *wardenv1.SignedDocument
-	if doc, err := k.Sign(DomainResult, typedNil); err == nil || doc != nil {
+	if doc, err := k.sign(DomainResult, typedNil); err == nil || doc != nil {
 		t.Fatal("typed-nil body accepted")
 	}
 }
 
 func TestSignDeterministicBody(t *testing.T) {
 	k := mustKey(t)
-	a, err := k.Sign(DomainStatus, goldenBody())
+	a, err := k.sign(DomainStatus, goldenBody())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := k.Sign(DomainStatus, goldenBody())
+	b, err := k.sign(DomainStatus, goldenBody())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestPublicReturnsCopy(t *testing.T) {
 	if !bytes.Equal(k.Public(), orig) {
 		t.Fatal("mutating Public() changed the key")
 	}
-	doc, err := k.Sign(DomainResult, goldenBody())
+	doc, err := k.sign(DomainResult, goldenBody())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,3 +481,38 @@ func ownUID() uint32 {
 
 // chmodDir sets a test directory's mode; modes come from the test table.
 func chmodDir(path string, mode fs.FileMode) error { return os.Chmod(path, mode) }
+
+// TestTypedSignBindsDomain: each typed method signs under its own domain
+// only (R36), so a body of one kind never verifies as another kind.
+func TestTypedSignBindsDomain(t *testing.T) {
+	k := mustKey(t)
+	cases := []struct {
+		domain string
+		sign   func() (*wardenv1.SignedDocument, error)
+	}{
+		{DomainResult, func() (*wardenv1.SignedDocument, error) {
+			return k.SignResult(&wardenv1.ExecutorResultBody{ServerId: "00000000-0000-4000-8000-000000000002"})
+		}},
+		{DomainTrustResult, func() (*wardenv1.SignedDocument, error) {
+			return k.SignTrustResult(&wardenv1.TrustInstallResultBody{ServerId: "00000000-0000-4000-8000-000000000002"})
+		}},
+		{DomainStatus, func() (*wardenv1.SignedDocument, error) {
+			return k.SignStatus(&wardenv1.ExecutorStatusBody{ServerId: "00000000-0000-4000-8000-000000000002"})
+		}},
+	}
+	for _, c := range cases {
+		doc, err := c.sign()
+		if err != nil {
+			t.Fatalf("%s: %v", c.domain, err)
+		}
+		for _, d := range []string{DomainResult, DomainTrustResult, DomainStatus} {
+			msg := append(append([]byte(d), 0), doc.GetBody()...)
+			if ok := ed25519.Verify(k.Public(), msg, doc.GetSignature()); ok != (d == c.domain) {
+				t.Fatalf("body signed by the %s method verifies under %s: %v", c.domain, d, ok)
+			}
+		}
+	}
+	if doc, err := k.SignStatus(nil); err == nil || doc != nil {
+		t.Fatal("typed nil status body was signed")
+	}
+}
