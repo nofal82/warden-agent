@@ -29,11 +29,26 @@ linters:
           files:
             - "**/internal/executor/**"
             - "**/cmd/warden-executor/**"
+          # executor-ipc R2a: "net" itself is allowed for the two Unix-domain
+          # listeners only; dials, resolvers and extra listeners are caught by
+          # .github/scripts/check_executor_net.py (make executor-net).
           deny:
-            - pkg: "net"
-              desc: "The executor must never use the network."
+            - pkg: "net/http"
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "net/rpc"
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "net/smtp"
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "crypto/tls"
+              desc: "The executor must never use the network (executor-ipc R2a)."
             - pkg: "google.golang.org/grpc"
-              desc: "The executor must never use the network."
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "golang.org/x/net"
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "google.golang.org/genproto"
+              desc: "The executor must never use the network (executor-ipc R2a)."
+            - pkg: "github.com/nofal82/warden-agent/api/proto/warden/agentapi"
+              desc: "The executor never imports the agent API (decision 0008)."
         agent-no-signature-verifier:
           list-mode: lax
           files:

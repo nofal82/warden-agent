@@ -42,8 +42,13 @@ Create packages only when a spec calls for them.
 ### Rules specific to this repository
 
 - Agent binary budget: under 1% average CPU and 50 MB RSS on a loaded server.
-- Executor: smallest possible code, no network imports (`net`, `net/http`,
-  gRPC) anywhere under `internal/executor/` or `cmd/warden-executor/`.
+- Executor: smallest possible code and no network. Under `internal/executor/`
+  and `cmd/warden-executor/`, `net` is allowed only for the two Unix-domain
+  listeners of executor-ipc R1, their accepted connections and
+  `SO_PEERCRED` (executor-ipc R2a, decision 0008 as amended 2026-10-25).
+  Never `net/http`, `net/rpc`, `net/smtp`, `crypto/tls`, gRPC, genproto or
+  `warden.agentapi.v1`; never a dial, a non-`unix` listener or name
+  resolution (enforced by `make executor-net`).
 - Everything here must build with `CGO_ENABLED=0` into static binaries.
 - License compatibility: dependencies must be compatible with Apache 2.0.
 
