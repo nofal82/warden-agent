@@ -214,7 +214,8 @@ func TestRunServesAgentSocketWithoutAnswering(t *testing.T) {
 		{1, 0x01, 0, 0, 0, 0, 0, 0}, // STATUS: Dispatch
 		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early
 	} {
-		c, err := net.Dial("unix", sock)
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "unix", sock)
 		if err != nil {
 			t.Fatal(err)
 		}
