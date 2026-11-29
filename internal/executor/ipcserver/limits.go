@@ -73,6 +73,16 @@ func (l *logBudget) event(now time.Time, reason string, uid uint32, pid int32, t
 	if !ok {
 		l.dropped++
 	}
+	l.mu.Unlock()
+	l.flush(now)
+	if ok {
+		slog.Warn("ipc event", "reason", reason, "uid", uid, "pid", pid, "type", uint8(t), "length", length)
+	}
+}
+
+// flush writes the summary of dropped lines, at most once per minute.
+func (l *logBudget) flush(now time.Time) {
+	l.mu.Lock()
 	dropped := 0
 	if l.dropped > 0 && now.Sub(l.lastSum) >= time.Minute {
 		dropped, l.dropped, l.lastSum = l.dropped, 0, now
@@ -80,8 +90,5 @@ func (l *logBudget) event(now time.Time, reason string, uid uint32, pid int32, t
 	l.mu.Unlock()
 	if dropped > 0 {
 		slog.Warn("ipc log lines dropped", "count", dropped)
-	}
-	if ok {
-		slog.Warn("ipc refused", "reason", reason, "uid", uid, "pid", pid, "type", uint8(t), "length", length)
 	}
 }

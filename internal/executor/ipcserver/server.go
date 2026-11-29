@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -62,6 +61,13 @@ func (s *Server) Serving() (agent, root bool) {
 	return agent, root
 }
 
+func nextPause(d time.Duration) time.Duration {
+	if d == 0 {
+		return 5 * time.Millisecond
+	}
+	return min(2*d, time.Second)
+}
+
 // Serve runs one accept loop per socket until ctx is done, then closes the
 // listeners and waits for connections in progress to finish (R49).
 func (s *Server) Serve(ctx context.Context, h Handler) error {
@@ -70,27 +76,43 @@ func (s *Server) Serve(ctx context.Context, h Handler) error {
 		loops.Add(1)
 		go func() { defer loops.Done(); s.accept(ctx, so, h) }()
 	}
-	<-ctx.Done()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for done := false; !done; {
+		select {
+		case <-ctx.Done():
+			done = true
+		case <-tick.C:
+			s.logs.flush(s.opts.now()) // R48: one summary line per minute
+		}
+	}
 	s.stopping.Store(true)
 	for _, so := range s.sockets {
 		_ = so.ln.Close() // ends the accept loop; nothing to report on a closing listener
 	}
 	loops.Wait()
 	s.conns.Wait()
+	s.logs.flush(s.opts.now().Add(time.Minute)) // report drops left at stop
 	return nil
 }
 
 // accept never blocks on a cap, a lock or a request (R27).
 func (s *Server) accept(ctx context.Context, so *socket, h Handler) {
+	var pause time.Duration
 	for {
 		c, err := so.ln.AcceptUnix()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			slog.Warn("ipc accept failed", "socket", so.spec.name, "err", err)
+			// Out of descriptors or memory: back off instead of spinning,
+			// and log inside the R48 budget (5 ms doubling to 1 s).
+			pause = nextPause(pause)
+			s.logs.event(s.opts.now(), "ACCEPT_FAILED", 0, 0, 0, 0)
+			time.Sleep(pause)
 			continue
 		}
+		pause = 0
 		start := time.Now() // deadlines are wall-clock; opts.now drives buckets and logs
 		cred, ok := peerCred(c)
 		if !ok {
@@ -146,7 +168,7 @@ func (s *Server) serveConn(ctx context.Context, so *socket, h Handler, c *net.Un
 	refuse := func(code wardenv1.IpcRefusalCode, reason string) {
 		s.logs.event(s.opts.now(), reason, cred.Uid, cred.Pid, hd.typ, hd.length)
 		if out, ok := refusal(code); ok {
-			s.write(c, out)
+			s.write(c, cred, hd, out)
 		}
 	}
 	switch {
@@ -175,7 +197,7 @@ func (s *Server) serveConn(ctx context.Context, so *socket, h Handler, c *net.Un
 	if early, done := s.checkTypeAndLength(so, hd, refuse); done {
 		return
 	} else if early != 0 {
-		s.reply(c, hd.typ, func() ([]byte, error) { return h.Early(so.spec.peer, hd.typ, early) })
+		s.reply(c, cred, hd, func() ([]byte, error) { return h.Early(so.spec.peer, hd.typ, early) })
 		return
 	}
 	payload := make([]byte, hd.length) // allocated only after every length check (§7)
@@ -195,7 +217,7 @@ func (s *Server) serveConn(ctx context.Context, so *socket, h Handler, c *net.Un
 	req := Request{Peer: so.spec.peer, Type: hd.typ, Payload: payload, UID: cred.Uid, PID: cred.Pid}
 	// R49: a dispatched request finishes even after a stop signal, so the
 	// stop does not cancel it; the primitive's own timeout bounds it.
-	s.reply(c, hd.typ, func() ([]byte, error) { return h.Dispatch(context.WithoutCancel(ctx), req) })
+	s.reply(c, cred, hd, func() ([]byte, error) { return h.Dispatch(context.WithoutCancel(ctx), req) })
 }
 
 // checkTypeAndLength is the R10 peer-type check and the R12 length checks.
@@ -226,26 +248,28 @@ func (s *Server) checkTypeAndLength(so *socket, hd header, refuse func(wardenv1.
 }
 
 // reply writes the Handler's payload as reply type t|0x80; a Handler error
-// or an oversized payload closes the connection with no reply.
-func (s *Server) reply(c *net.UnixConn, t Type, build func() ([]byte, error)) {
+// or an oversized payload closes the connection with no reply. The error
+// text is never logged: before the signature check it could carry decoded
+// peer data (R48 allows reason, uid, pid, type and length only).
+func (s *Server) reply(c *net.UnixConn, cred *unix.Ucred, hd header, build func() ([]byte, error)) {
 	payload, err := build()
 	if err != nil {
-		slog.Error("ipc reply not built", "type", uint8(t), "err", err)
+		s.logs.event(s.opts.now(), "REPLY_NOT_BUILT", cred.Uid, cred.Pid, hd.typ, hd.length)
 		return
 	}
-	out, ok := replyFrame(byte(t)|0x80, payload)
+	out, ok := replyFrame(byte(hd.typ)|0x80, payload)
 	if !ok {
-		slog.Error("ipc reply over MAX_REPLY_BYTES; not sent", "type", uint8(t), "length", len(payload))
+		s.logs.event(s.opts.now(), "REPLY_TOO_LARGE", cred.Uid, cred.Pid, hd.typ, hd.length)
 		return
 	}
-	s.write(c, out)
+	s.write(c, cred, hd, out)
 }
 
-func (s *Server) write(c *net.UnixConn, out []byte) {
+func (s *Server) write(c *net.UnixConn, cred *unix.Ucred, hd header, out []byte) {
 	if c.SetWriteDeadline(time.Now().Add(s.opts.write)) != nil {
 		return
 	}
 	if _, err := c.Write(out); err != nil {
-		slog.Warn("ipc reply write failed", "err", err)
+		s.logs.event(s.opts.now(), "WRITE_FAILED", cred.Uid, cred.Pid, hd.typ, hd.length)
 	}
 }

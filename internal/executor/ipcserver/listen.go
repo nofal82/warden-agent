@@ -61,6 +61,11 @@ func Listen(p rootfile.Policy, dir *os.File, dirPath string, o Options) (*Server
 // checks the result.
 func bind(dir *os.File, dirPath string, sp spec) (*net.UnixListener, error) {
 	path := filepath.Join(dirPath, sp.name)
+	// umask is process-wide. This is safe because Listen runs at start-up,
+	// before any goroutine that creates files exists. Binding by path (not
+	// by the directory descriptor) is safe because every parent directory
+	// was checked to be root-owned and not writable by others, so only
+	// root could swap one; the result is re-checked through the descriptor.
 	old := unix.Umask(sp.umask)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	unix.Umask(old)
