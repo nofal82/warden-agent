@@ -14,6 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Tests, vet, lint and scanners see the wardentest test-only files
+  # (issue #74); the release-binary step below clears it.
+  GOFLAGS: -tags=wardentest
   # Pinned tool versions. Keep in sync with the Makefile. Review monthly.
   GOLANGCI_LINT_VERSION: v2.14.0
   GOSEC_VERSION: v2.28.0
@@ -89,6 +92,10 @@ jobs:
         run: |
           python3 .github/scripts/test_check_executor_net.py
           python3 .github/scripts/check_executor_net.py
+      - name: Executor line ceiling (decision 0014 gate 4) and its self-test
+        run: |
+          python3 .github/scripts/test_check_executor_lines.py
+          python3 .github/scripts/check_executor_lines.py
       - name: Install tools
         if: steps.pkgs.outputs.present == 'true'
         run: |
@@ -127,3 +134,16 @@ jobs:
       - name: Coverage gate
         if: steps.pkgs.outputs.present == 'true'
         run: python3 .github/scripts/coverage_gate.py coverage.out
+      - name: Executor coverage gate (decision 0014 gate 4, exact -coverpkg command)
+        if: steps.pkgs.outputs.present == 'true'
+        run: python3 .github/scripts/executor_coverage_gate.py
+      - name: Release executor has no test hook
+        if: steps.pkgs.outputs.present == 'true'
+        env:
+          GOFLAGS: ''
+          CGO_ENABLED: '0'
+        run: |
+          if [ ! -d cmd/warden-executor ] || ! ls cmd/warden-executor/*.go >/dev/null 2>&1; then echo "no executor yet"; exit 0; fi
+          go build -trimpath -o "$RUNNER_TEMP/warden-executor" ./cmd/warden-executor
+          if go tool nm "$RUNNER_TEMP/warden-executor" | grep -q 'rootfile\.ForTest'; then echo "test hook linked into the release executor"; exit 1; fi
+          echo "no test hook"

@@ -31,3 +31,4 @@ Thumbs.db
 
 # Python helper caches
 __pycache__/
+/cover.out

@@ -6,6 +6,11 @@ GOBIN     := $(shell $(GO) env GOPATH 2>/dev/null)/bin
 HAS_GO    := $(shell git ls-files '*.go' 2>/dev/null | head -n 1)
 FUZZTIME  ?= 30s
 
+# Tests, vet, lint and scanners see the test-only files behind the
+# wardentest build tag (rootfile.ForTest, issue #74). The release build
+# clears it, and no-test-hooks checks the shipped executor has no hook.
+export GOFLAGS ?= -tags=wardentest
+
 # Pinned tool versions. Keep in sync with .github/workflows/ci.yml.
 GOLANGCI_LINT_VERSION := v2.14.0
 GOSEC_VERSION         := v2.28.0
@@ -13,7 +18,7 @@ GOVULNCHECK_VERSION   := v1.9.0
 GITLEAKS_VERSION      := v8.30.1
 
 .DEFAULT_GOAL := help
-.PHONY: help tools rules hooks-test executor-net fmt lint sec vuln test fuzz-short ci build clean
+.PHONY: help tools rules hooks-test executor-net executor-lines executor-cover no-test-hooks fmt lint sec vuln test fuzz-short ci build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -33,6 +38,24 @@ hooks-test: ## Self-test the Claude Code guard hooks
 executor-net: ## executor-ipc AC2a: executor has no network deps, dials, resolvers or extra listeners
 	python3 .github/scripts/test_check_executor_net.py
 	python3 .github/scripts/check_executor_net.py
+
+executor-lines: ## Decision 0014 gate 4: executor at most 3,000 non-test, non-generated lines
+	python3 .github/scripts/test_check_executor_lines.py
+	python3 .github/scripts/check_executor_lines.py
+
+executor-cover: ## Decision 0014 gate 4: executor coverage >= 90% (exact -coverpkg command)
+	python3 .github/scripts/executor_coverage_gate.py
+
+HAS_EXECUTOR := $(shell git ls-files 'cmd/warden-executor/*.go' 2>/dev/null | head -n 1)
+
+no-test-hooks: ## The release executor binary contains no wardentest hook
+ifneq ($(HAS_EXECUTOR),)
+	GOFLAGS= CGO_ENABLED=0 $(GO) build -trimpath -o bin/.no-test-hooks ./cmd/warden-executor
+	@if $(GO) tool nm bin/.no-test-hooks | grep -q 'rootfile\.ForTest'; then echo "no-test-hooks: test hook linked into the release executor"; rm -f bin/.no-test-hooks; exit 1; fi
+	@rm -f bin/.no-test-hooks; echo "no-test-hooks: ok"
+else
+	@echo "no-test-hooks: no executor yet"
+endif
 
 fmt: ## Format Go code
 ifneq ($(HAS_GO),)
@@ -84,12 +107,12 @@ fuzz-short: ## Run every Go fuzz test for FUZZTIME each (default 30s)
 	done; \
 	if [ $$found = 0 ]; then echo "fuzz-short: no fuzz tests yet"; fi
 
-ci: rules hooks-test executor-net lint sec vuln test ## Everything CI runs, locally
+ci: rules hooks-test executor-net executor-lines lint sec vuln test executor-cover no-test-hooks ## Everything CI runs, locally
 
 build: ## Build binaries into ./bin
 ifneq ($(HAS_GO),)
-	@if [ -d cmd ]; then CGO_ENABLED=0 $(GO) build -trimpath -o bin/ ./cmd/...; else echo "build: no cmd/ yet"; fi
+	@if [ -d cmd ]; then GOFLAGS= CGO_ENABLED=0 $(GO) build -trimpath -o bin/ ./cmd/...; else echo "build: no cmd/ yet"; fi
 endif
 
 clean: ## Remove build output
-	rm -rf bin coverage.out
+	rm -rf bin coverage.out cover.out
