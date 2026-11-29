@@ -33,14 +33,15 @@ func productionPolicy() rootfile.Policy { return rootfile.Policy{UID: 0, Top: "/
 // run returns the exit code. It is separate from main so tests can drive
 // it with a temporary root and their own uid.
 func run(ctx context.Context, args []string, p rootfile.Policy, paths executor.Paths, random io.Reader) int {
+	// Hardening is the first step (typed-action-catalog §4.10). On failure
+	// the seed is not read (resultkey.Load refuses) and every EXECUTE is
+	// refused; the executor keeps running and reports it (R29, R31).
+	if err := resultkey.Harden(); err != nil {
+		slog.Error("hardening failed", "err", err)
+	}
 	if len(args) != 0 {
 		slog.Error("warden-executor takes no arguments")
 		return 2
-	}
-	// Harden before any secret is read; on failure the seed is not read
-	// (resultkey.Load refuses) and every EXECUTE is refused (R29, R31).
-	if err := resultkey.Harden(); err != nil {
-		slog.Error("hardening failed", "err", err)
 	}
 	st, err := executor.Start(p, paths, random)
 	if err != nil {
