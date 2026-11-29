@@ -1,0 +1,52 @@
+# warden-executor: the only root process of Warden (decision 0003).
+# Exactly agent-packaging.md §4.7.2 (R10). Do not edit one directive
+# without changing the spec first: every line is a containment layer.
+[Unit]
+Description=Warden executor
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/warden/warden-executor
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ReadWritePaths=/etc/warden-executor /var/lib/warden-executor
+StateDirectory=warden-executor
+StateDirectoryMode=0700
+RuntimeDirectory=warden-executor
+RuntimeDirectoryMode=0750
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
+KeyringMode=private
+CPUQuota=10%
+MemoryMax=64M
+MemoryLimit=64M
+TasksMax=256
+MemorySwapMax=0
+KillMode=mixed
+TimeoutStopSec=330s
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
