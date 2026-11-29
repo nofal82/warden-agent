@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -182,5 +183,54 @@ func TestUnitMatchesSpec(t *testing.T) {
 		if _, ok := got[k]; ok {
 			t.Errorf("%s must not be set (§4.7.2)", k)
 		}
+	}
+}
+
+// TestRunServesAgentSocketWithoutAnswering: until #76 and #77 every
+// request that passes the IPC checks is closed with no reply, so nothing
+// unsigned is answered and no primitive runs (executor-ipc R43).
+func TestRunServesAgentSocketWithoutAnswering(t *testing.T) {
+	p, paths := tree(t)
+	conf := "agent_uid=" + strconv.Itoa(os.Getuid()) + "\nsocket_gid=" + strconv.Itoa(os.Getgid()) + "\n"
+	if err := os.Remove(paths.Conf); err != nil {
+		t.Fatal(err)
+	}
+	write(t, paths.Conf, []byte(conf), 0o400)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, nil, p, paths, bytes.NewReader(make([]byte, 16))) }()
+	sock := filepath.Join(paths.SocketDir, "agent.sock")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Lstat(sock); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent socket never appeared")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, req := range [][]byte{
+		{1, 0x01, 0, 0, 0, 0, 0, 0}, // STATUS: Dispatch
+		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early
+	} {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write(req); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := c.Read(make([]byte, 64)); n != 0 {
+			t.Fatalf("type %#x answered with %d bytes before #76/#77", req[1], n)
+		}
+		_ = c.Close()
+	}
+	cancel()
+	if got := <-done; got != 0 {
+		t.Fatalf("exit %d, want 0", got)
 	}
 }
