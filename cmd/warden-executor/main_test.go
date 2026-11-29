@@ -1,3 +1,5 @@
+//go:build wardentest
+
 package main
 
 import (
@@ -36,7 +38,7 @@ func tree(t *testing.T) (rootfile.Policy, executor.Paths) {
 	conf := "agent_uid=1000\nsocket_gid=" + strconv.Itoa(gid) + "\n"
 	write(t, filepath.Join(etc, "executor.conf"), []byte(conf), 0o400)
 	write(t, filepath.Join(etc, "result-key.seed"), bytes.Repeat([]byte{7}, 32), 0o400)
-	return rootfile.Policy{UID: ownUID(), Top: top}, executor.Paths{
+	return rootfile.ForTest(ownUID(), top), executor.Paths{
 		Conf:      filepath.Join(etc, "executor.conf"),
 		Seed:      filepath.Join(etc, "result-key.seed"),
 		SocketDir: run,
@@ -69,7 +71,7 @@ func cancelled() context.Context {
 }
 
 func TestProductionPolicy(t *testing.T) {
-	if got := productionPolicy(); got != (rootfile.Policy{UID: 0, Top: "/"}) {
+	if got := productionPolicy(); got != rootfile.ForTest(0, "/") {
 		t.Fatalf("production policy %+v, want {UID:0 Top:/}", got)
 	}
 }
@@ -121,7 +123,7 @@ func TestRunSurvivesMissingConfigAndBadSocketDir(t *testing.T) {
 		t.Fatalf("exit %d, want 0 (R16: root socket only, no default uid)", got)
 	}
 	p2, paths2 := tree(t)
-	paths2.SocketDir = filepath.Join(p2.Top, "missing")
+	paths2.SocketDir = filepath.Join(p2.Top(), "missing")
 	if got := run(cancelled(), nil, p2, paths2, bytes.NewReader(make([]byte, 16))); got != 0 {
 		t.Fatalf("exit %d, want 0 (R12: serve no socket, keep running)", got)
 	}

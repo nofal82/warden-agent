@@ -36,7 +36,7 @@ func FuzzReadFilePath(f *testing.F) {
 	if err := os.Symlink(outsideDir, filepath.Join(top, "ld")); err != nil {
 		f.Fatal(err)
 	}
-	p := Policy{UID: ownUID(), Top: top}
+	p := Policy{uid: ownUID(), top: top}
 
 	seeds := []string{
 		filepath.Join(top, "d", "f"),

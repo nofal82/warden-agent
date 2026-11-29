@@ -17,7 +17,7 @@ func PrepareSocketDir(p rootfile.Policy, path string, gid uint32) (*os.File, err
 	if err != nil {
 		return nil, fmt.Errorf("socket directory: %w", err)
 	}
-	if err := setSocketDir(d, p.UID, gid); err != nil {
+	if err := setSocketDir(d, p.UID(), gid); err != nil {
 		_ = d.Close() // read-only directory descriptor; the setup error is what matters
 		return nil, err
 	}

@@ -1,3 +1,5 @@
+//go:build wardentest
+
 package executor
 
 import (
@@ -40,7 +42,7 @@ func startTree(t *testing.T) (rootfile.Policy, Paths) {
 	if err := os.Mkdir(etc, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return rootfile.Policy{UID: ownUID(), Top: top}, Paths{
+	return rootfile.ForTest(ownUID(), top), Paths{
 		Conf:      filepath.Join(etc, "executor.conf"),
 		Seed:      filepath.Join(etc, "result-key.seed"),
 		SocketDir: filepath.Join(top, "run"),
@@ -313,7 +315,7 @@ func socketTree(t *testing.T, mode fs.FileMode) (rootfile.Policy, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = chmodDir(d, 0o700) })
-	return rootfile.Policy{UID: ownUID(), Top: top}, d
+	return rootfile.ForTest(ownUID(), top), d
 }
 
 func TestPrepareSocketDirHappy(t *testing.T) {
@@ -336,8 +338,8 @@ func TestPrepareSocketDirHappy(t *testing.T) {
 		if !ok {
 			t.Fatal("no Stat_t")
 		}
-		if sys.Uid != p.UID || sys.Gid != gid {
-			t.Fatalf("owner %d:%d, want %d:%d", sys.Uid, sys.Gid, p.UID, gid)
+		if sys.Uid != p.UID() || sys.Gid != gid {
+			t.Fatalf("owner %d:%d, want %d:%d", sys.Uid, sys.Gid, p.UID(), gid)
 		}
 	}
 }
@@ -346,7 +348,7 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	gid := ownGID()
 	t.Run("symlink final dir", func(t *testing.T) {
 		p, d := socketTree(t, 0o700)
-		link := filepath.Join(p.Top, "runlink")
+		link := filepath.Join(p.Top(), "runlink")
 		if err := os.Symlink(d, link); err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +371,7 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 		if err := chmodDir(outside, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		link := filepath.Join(p.Top, "runlink")
+		link := filepath.Join(p.Top(), "runlink")
 		if err := os.Symlink(outside, link); err != nil {
 			t.Fatal(err)
 		}
@@ -384,10 +386,10 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	})
 	t.Run("parent group-writable", func(t *testing.T) {
 		p, d := socketTree(t, 0o700)
-		if err := chmodDir(p.Top, 0o770); err != nil {
+		if err := chmodDir(p.Top(), 0o770); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = chmodDir(p.Top, 0o700) })
+		t.Cleanup(func() { _ = chmodDir(p.Top(), 0o700) })
 		if f, err := PrepareSocketDir(p, d, gid); err == nil {
 			_ = f.Close()
 			t.Fatal("group-writable parent accepted")
@@ -395,10 +397,10 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	})
 	t.Run("parent other-writable", func(t *testing.T) {
 		p, d := socketTree(t, 0o700)
-		if err := chmodDir(p.Top, 0o703); err != nil {
+		if err := chmodDir(p.Top(), 0o703); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = chmodDir(p.Top, 0o700) })
+		t.Cleanup(func() { _ = chmodDir(p.Top(), 0o700) })
 		if f, err := PrepareSocketDir(p, d, gid); err == nil {
 			_ = f.Close()
 			t.Fatal("other-writable parent accepted")
@@ -406,7 +408,7 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	})
 	t.Run("wrong owner", func(t *testing.T) {
 		p, d := socketTree(t, 0o700)
-		p.UID++
+		p = rootfile.ForTest(p.UID()+1, p.Top())
 		if f, err := PrepareSocketDir(p, d, gid); err == nil {
 			_ = f.Close()
 			t.Fatal("directory with another owner accepted")
@@ -448,7 +450,7 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	})
 	t.Run("regular file", func(t *testing.T) {
 		p, _ := socketTree(t, 0o700)
-		file := filepath.Join(p.Top, "file")
+		file := filepath.Join(p.Top(), "file")
 		writeMode(t, file, []byte("x"), 0o600)
 		if f, err := PrepareSocketDir(p, file, gid); err == nil {
 			_ = f.Close()
@@ -457,14 +459,14 @@ func TestPrepareSocketDirRefusals(t *testing.T) {
 	})
 	t.Run("missing", func(t *testing.T) {
 		p, _ := socketTree(t, 0o700)
-		if f, err := PrepareSocketDir(p, filepath.Join(p.Top, "nope"), gid); err == nil {
+		if f, err := PrepareSocketDir(p, filepath.Join(p.Top(), "nope"), gid); err == nil {
 			_ = f.Close()
 			t.Fatal("missing directory accepted")
 		}
 	})
 	t.Run("path shape", func(t *testing.T) {
 		p, d := socketTree(t, 0o700)
-		for _, path := range []string{"", "run", d + "/", p.Top + "/./run", p.Top + "/x/../run", "/tmp", "/run/warden-executor"} {
+		for _, path := range []string{"", "run", d + "/", p.Top() + "/./run", p.Top() + "/x/../run", "/tmp", "/run/warden-executor"} {
 			if f, err := PrepareSocketDir(p, path, gid); err == nil {
 				_ = f.Close()
 				t.Fatalf("path %q accepted", path)

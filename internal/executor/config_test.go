@@ -1,3 +1,5 @@
+//go:build wardentest
+
 package executor
 
 import (
@@ -137,7 +139,7 @@ func confPolicy(t *testing.T) (rootfile.Policy, string) {
 	if err := os.Mkdir(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return rootfile.Policy{UID: ownUID(), Top: top}, filepath.Join(d, "executor.conf")
+	return rootfile.ForTest(ownUID(), top), filepath.Join(d, "executor.conf")
 }
 
 func writeMode(t *testing.T, path string, data []byte, mode fs.FileMode) {
@@ -225,7 +227,7 @@ func TestLoadConfigRefusals(t *testing.T) {
 	t.Run("wrong uid", func(t *testing.T) {
 		p, path := confPolicy(t)
 		writeMode(t, path, good, 0o400)
-		p.UID++
+		p = rootfile.ForTest(p.UID()+1, p.Top())
 		if _, err := LoadConfig(p, path); !errors.Is(err, rootfile.ErrUnsafe) {
 			t.Fatalf("wrong owner: err %v, want ErrUnsafe", err)
 		}

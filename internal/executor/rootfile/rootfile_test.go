@@ -23,7 +23,7 @@ func testPolicy(t *testing.T) (Policy, string) {
 	t.Helper()
 	top := t.TempDir()
 	mustChmod(t, top, 0o700)
-	return Policy{UID: ownUID(), Top: top}, top
+	return Policy{uid: ownUID(), top: top}, top
 }
 
 func mustChmod(t *testing.T, path string, mode fs.FileMode) {
@@ -252,7 +252,7 @@ func TestReadFileSymlinks(t *testing.T) {
 		_, top, f := standardTree(t)
 		linkTop := filepath.Join(t.TempDir(), "top")
 		mustSymlink(t, top, linkTop)
-		p := Policy{UID: ownUID(), Top: linkTop}
+		p := Policy{uid: ownUID(), top: linkTop}
 		_, err := p.ReadFile(filepath.Join(linkTop, "d", filepath.Base(f)), 0o400, 32, 32)
 		wantUnsafe(t, err)
 	})
@@ -264,7 +264,7 @@ func TestReadFileWrongOwner(t *testing.T) {
 		if uid == ownUID() {
 			continue
 		}
-		p := Policy{UID: uid, Top: filepath.Dir(filepath.Dir(f))}
+		p := Policy{uid: uid, top: filepath.Dir(filepath.Dir(f))}
 		_, err := p.ReadFile(f, 0o400, 32, 32)
 		wantUnsafe(t, err)
 	}
@@ -474,14 +474,14 @@ func TestReadFileMissing(t *testing.T) {
 func TestReadFileBadPolicy(t *testing.T) {
 	_, top, f := standardTree(t)
 	cases := []Policy{
-		{UID: ownUID(), Top: ""},
-		{UID: ownUID(), Top: "relative"},
-		{UID: ownUID(), Top: top + "/"},
-		{UID: ownUID(), Top: top + "/../" + filepath.Base(top)},
+		{uid: ownUID(), top: ""},
+		{uid: ownUID(), top: "relative"},
+		{uid: ownUID(), top: top + "/"},
+		{uid: ownUID(), top: top + "/../" + filepath.Base(top)},
 	}
 	for _, p := range cases {
 		if _, err := p.ReadFile(f, 0o400, 32, 32); err == nil {
-			t.Fatalf("policy with Top %q accepted", p.Top)
+			t.Fatalf("policy with Top %q accepted", p.top)
 		}
 	}
 }
@@ -651,7 +651,7 @@ func TestOpenDir(t *testing.T) {
 		_, top := testPolicy(t)
 		d := filepath.Join(top, "d")
 		mustMkdir(t, d, 0o700)
-		p := Policy{UID: ownUID() + 1, Top: top}
+		p := Policy{uid: ownUID() + 1, top: top}
 		_, err := p.OpenDir(d)
 		wantUnsafe(t, err)
 	})

@@ -28,7 +28,7 @@ func main() {
 
 // productionPolicy: every executor file and directory is owned by root,
 // checked from "/" down (action-envelope R10).
-func productionPolicy() rootfile.Policy { return rootfile.Policy{UID: 0, Top: "/"} }
+func productionPolicy() rootfile.Policy { return rootfile.Production() }
 
 // run returns the exit code. It is separate from main so tests can drive
 // it with a temporary root and their own uid.

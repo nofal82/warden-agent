@@ -1,3 +1,5 @@
+//go:build wardentest
+
 package resultkey
 
 import (
@@ -351,7 +353,7 @@ func seedPolicy(t *testing.T) (rootfile.Policy, string) {
 	if err := os.Mkdir(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return rootfile.Policy{UID: ownUID(), Top: top}, filepath.Join(d, "result-key.seed")
+	return rootfile.ForTest(ownUID(), top), filepath.Join(d, "result-key.seed")
 }
 
 func writeSeed(t *testing.T, path string, data []byte, mode fs.FileMode) {
@@ -455,7 +457,7 @@ func TestLoadRefusals(t *testing.T) {
 	t.Run("wrong uid", func(t *testing.T) {
 		p, path := seedPolicy(t)
 		writeSeed(t, path, testSeed(), 0o400)
-		p.UID++
+		p = rootfile.ForTest(p.UID()+1, p.Top())
 		if k, err := Load(p, path); err == nil || k != nil {
 			t.Fatal("Load accepted file owned by another uid")
 		}

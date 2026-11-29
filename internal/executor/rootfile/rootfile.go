@@ -16,12 +16,22 @@ import (
 var ErrUnsafe = errors.New("unsafe root file")
 
 // Policy names who must own every directory and file, and where the walk
-// starts. Production uses {UID: 0, Top: "/"}; tests use their own uid and
-// a temporary directory, because only root can create root-owned files.
+// starts. Its fields are unexported: the shipped binary can only build the
+// production policy. Tests build others with ForTest, which exists only
+// under the wardentest build tag (testpolicy.go).
 type Policy struct {
-	UID uint32
-	Top string
+	uid uint32
+	top string
 }
+
+// Production is root ownership checked from "/" down (action-envelope R10).
+func Production() Policy { return Policy{uid: 0, top: "/"} }
+
+// UID is the owner every checked directory and file must have.
+func (p Policy) UID() uint32 { return p.uid }
+
+// Top is the directory the walk starts from.
+func (p Policy) Top() string { return p.top }
 
 func unsafef(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrUnsafe}, args...)...)
@@ -69,7 +79,7 @@ func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) 
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, unsafef("%s is not a regular file", path)
 	}
-	if st.Uid != p.UID {
+	if st.Uid != p.uid {
 		return nil, unsafef("%s owned by uid %d", path, st.Uid)
 	}
 	if fs.FileMode(st.Mode&0o7777) != mode {
@@ -95,14 +105,14 @@ func (p Policy) OpenDir(path string) (*os.File, error) {
 	return p.walk(path, false)
 }
 
-// walk opens path one component at a time from p.Top. When final0700 is
+// walk opens path one component at a time from p.top. When final0700 is
 // set, the last directory must have mode exactly 0700 (a Warden directory).
 func (p Policy) walk(path string, final0700 bool) (*os.File, error) {
 	rel, err := p.relative(path)
 	if err != nil {
 		return nil, err
 	}
-	cur, err := openDir(unix.AT_FDCWD, p.Top)
+	cur, err := openDir(unix.AT_FDCWD, p.top)
 	if err != nil {
 		return nil, err
 	}
@@ -129,12 +139,12 @@ func (p Policy) walk(path string, final0700 bool) (*os.File, error) {
 }
 
 func (p Policy) relative(path string) (string, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !filepath.IsAbs(p.Top) || filepath.Clean(p.Top) != p.Top {
-		return "", unsafef("path %q or top %q is not absolute and clean", path, p.Top)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !filepath.IsAbs(p.top) || filepath.Clean(p.top) != p.top {
+		return "", unsafef("path %q or top %q is not absolute and clean", path, p.top)
 	}
-	rel, err := filepath.Rel(p.Top, path)
+	rel, err := filepath.Rel(p.top, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", unsafef("path %q is outside %q", path, p.Top)
+		return "", unsafef("path %q is outside %q", path, p.top)
 	}
 	return rel, nil
 }
@@ -144,7 +154,7 @@ func (p Policy) checkDir(d *os.File, exact0700 bool) error {
 	if err := unix.Fstat(int(d.Fd()), &st); err != nil {
 		return unsafef("fstat %s: %v", d.Name(), err)
 	}
-	if st.Uid != p.UID {
+	if st.Uid != p.uid {
 		return unsafef("directory %s owned by uid %d", d.Name(), st.Uid)
 	}
 	if st.Mode&0o022 != 0 {
