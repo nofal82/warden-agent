@@ -1,7 +1,8 @@
 // Package trustdoc verifies the signed trust documents a server installs:
-// the keyset, signed by the installation's offline root key, and the
-// server manifest, signed by a manifest-role key from that keyset
-// (signing-and-updates §4.1–§4.4, §4.6).
+// the keyset, signed by the installation's offline root key; the playbook
+// catalog, signed in CI by a release key that the installed keyset carries
+// (ECDSA P-256); and the server manifest, signed by a manifest-role key
+// from that keyset (signing-and-updates §4.1–§4.6).
 //
 // The agent and the executor use this same package, so both apply the same
 // rules (signing-and-updates §5.4). It never reads files, keeps no state
@@ -12,7 +13,8 @@
 // decode of the outer SignedDocument, key_id computed from the trusted key,
 // signature over DOMAIN || 0x00 || body, and only then a strict decode of
 // the body and its field limits. A failure is reported as the kind's one
-// code, KEYSET_INVALID or MANIFEST_INVALID (action-envelope D1, D5).
+// code, KEYSET_INVALID, CATALOG_INVALID or MANIFEST_INVALID
+// (action-envelope D1, D3, D5).
 //
 // The keyset's audit checkpoint keys (field 7) are validated like every
 // other field and then dropped: a verified Keyset has no way to reach them,

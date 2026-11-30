@@ -29,14 +29,23 @@ func (k SigningKey) validAt(t int64) bool { return k.NotBefore <= t && t <= k.No
 
 // Keyset is a keyset that passed VerifyKeyset. It is immutable. It holds
 // only what servers may use: the audit checkpoint keys are validated and
-// then dropped (R11a), so no method can return them. The CA entries and
-// release keys are validated but not kept either, until a spec rule that
-// uses them is implemented (R14, R15, R40a).
+// then dropped (R11a), so no method can return them. The CA entries are
+// validated but not kept, until a spec rule that uses them is implemented
+// (R14, R40a). The release keys are kept only for catalog verification
+// (R15) and have no accessor.
 type Keyset struct {
 	sequence uint64
 	hash     [sha256.Size]byte
 	envelope []SigningKey
 	manifest []SigningKey
+	release  []releaseKey
+}
+
+// releaseKey is one release key of the keyset: its fingerprint (SHA-256 of
+// the canonical DER, the key_id a catalog carries, R10) and the parsed key.
+type releaseKey struct {
+	id  [sha256.Size]byte
+	pub *ecdsa.PublicKey
 }
 
 // Sequence is the keyset's sequence number. Whether it is acceptable is
@@ -106,6 +115,14 @@ func verifyKeyset(raw []byte, root ed25519.PublicKey) (*Keyset, string) {
 		} else {
 			ks.manifest = append(ks.manifest, k)
 		}
+	}
+	for _, der := range body.GetReleaseKeys() {
+		pub, err := x509.ParsePKIXPublicKey(der) // canonicalP256 already accepted der
+		ec, ok := pub.(*ecdsa.PublicKey)
+		if err != nil || !ok {
+			return nil, "release key is not a canonical P-256 key"
+		}
+		ks.release = append(ks.release, releaseKey{id: sha256.Sum256(der), pub: ec})
 	}
 	return ks, ""
 }

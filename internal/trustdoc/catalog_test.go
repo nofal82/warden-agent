@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -209,14 +208,6 @@ func genEntries(n int) []*wardenv1.CatalogEntry {
 		e := proto.Clone(base).(*wardenv1.CatalogEntry)
 		e.PlaybookId = fmt.Sprintf("pb-%02d", i)
 		out[i] = e
-	}
-	return out
-}
-
-func genSteps(n int) []*wardenv1.CatalogStep {
-	out := make([]*wardenv1.CatalogStep, n)
-	for i := range n {
-		out[i] = step(fmt.Sprintf("s%02d", i), rkNA, 1)
 	}
 	return out
 }
