@@ -31,8 +31,8 @@ func TestWriteFileExactModeAndLeftoverTmp(t *testing.T) {
 	if b, err := p.ReadFile(path, 0o600, 1, 16); err != nil || string(b) != "new" {
 		t.Fatalf("read back %q, %v", b, err)
 	}
-	if b, _ := os.ReadFile(outside); !bytes.Equal(b, []byte("FAKE-UNCHANGED")) {
-		t.Fatalf("symlinked temp entry was followed: %q", b)
+	if b, err := os.ReadFile(filepath.Clean(outside)); err != nil || !bytes.Equal(b, []byte("FAKE-UNCHANGED")) {
+		t.Fatalf("symlinked temp entry was followed: %q, %v", b, err)
 	}
 	if _, err := os.Lstat(path + ".tmp"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("temp entry left behind: %v", err)
@@ -50,8 +50,8 @@ func TestWriteFileFailureLeavesTarget(t *testing.T) {
 	if err := p.WriteFile(path, []byte("new"), 0o600); err == nil {
 		t.Fatal("WriteFile succeeded over an unremovable temp entry")
 	}
-	if b, _ := os.ReadFile(path); string(b) != "old" {
-		t.Fatalf("target changed to %q", b)
+	if b, err := os.ReadFile(filepath.Clean(path)); err != nil || string(b) != "old" {
+		t.Fatalf("target changed to %q, %v", b, err)
 	}
 }
 
