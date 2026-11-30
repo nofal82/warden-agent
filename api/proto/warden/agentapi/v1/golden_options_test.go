@@ -195,6 +195,9 @@ func TestRedactClassInR5Scope(t *testing.T) {
 		// The trust-state file never leaves the server's root-only
 		// directory and the agent never reads it (issue #87).
 		if localStateMessages[name] {
+			if seen[protoreflect.FullName("warden.v1."+name)] {
+				t.Errorf("warden.v1.%s: local trust state is reached by the R5 walk", name)
+			}
 			continue
 		}
 		// The envelope and the requests travel to the server, never back,

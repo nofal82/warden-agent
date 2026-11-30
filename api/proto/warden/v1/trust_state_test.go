@@ -285,6 +285,28 @@ func TestTrustStateFileScannerRefuses(t *testing.T) {
 			wirescan.ErrNonCanonical},
 		{"truncated: last value missing", inst[:len(inst)-1], wirescan.ErrMalformed},
 		{"truncated inside keyset", inst[:10], wirescan.ErrMalformed},
+		// List entries and TrustRecord at the same depth as the top level
+		// (security review of #87).
+		{"duplicate playbook_id in UnfrozenPlaybook", cat(inst, wBytes(11, cat(wBytes(1, []byte(longID(1))),
+			wBytes(1, []byte(longID(1))), wVarint(2, 1)))), wirescan.ErrDuplicateField},
+		{"playbook_id as varint in FrozenPlaybook", cat(inst, wBytes(10, cat(wVarint(1, 1), wVarint(2, 1)))),
+			wirescan.ErrWireType},
+		{"group in UnfrozenPlaybook", cat(inst, wBytes(11, protowire.AppendTag(nil, 1, protowire.StartGroupType))),
+			wirescan.ErrGroup},
+		{"non-minimal unfrozen_at varint", cat(inst, wBytes(11, cat(wBytes(1, []byte(longID(1))),
+			[]byte{0x10, 0x81, 0x00}))), wirescan.ErrNonCanonical},
+		{"explicit unfrozen_at 0", cat(inst, wBytes(11, cat(wBytes(1, []byte(longID(1))), wVarint(2, 0)))),
+			wirescan.ErrNonCanonical},
+		{"frozen_at before playbook_id", cat(inst, wBytes(10, cat(wVarint(2, 1), wBytes(1, []byte(longID(1)))))),
+			wirescan.ErrNonCanonical},
+		{"truncated inside a frozen entry", cat(inst, wBytes(10, frozen[:len(frozen)-1])), wirescan.ErrMalformed},
+		{"non-minimal varint in TrustRecord", cat(wVarint(1, 1), wBytes(2, cat([]byte{0x08, 0x81, 0x00},
+			wVarint(3, hashKnown)))), wirescan.ErrNonCanonical},
+		{"non-minimal length prefix of a frozen entry", cat(inst, []byte{0x52}, nonMinimalLen(frozen)),
+			wirescan.ErrNonCanonical},
+		{"explicit recovery_state 0", cat(headWire(), wVarint(5, 0), wVarint(8, floorNone)), wirescan.ErrNonCanonical},
+		{"explicit sequence_state 0 in TrustRecord", cat(wVarint(1, 1), wBytes(2, cat(wVarint(1, 0),
+			wVarint(3, hashKnown)))), wirescan.ErrNonCanonical},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
