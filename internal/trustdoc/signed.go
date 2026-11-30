@@ -79,11 +79,12 @@ const (
 // signature of exactly 64 bytes (§4.1). The keyset and the manifest are
 // Ed25519 kinds, so the ECDSA range of the contract option is refused.
 func openOuter(raw []byte, limit int) (*wardenv1.SignedDocument, string) {
-	return openOuterSig(raw, limit, ed25519.SignatureSize, ed25519.SignatureSize)
+	return openOuterSig(raw, limit, ed25519.SignatureSize, ed25519.SignatureSize, "signature is not 64 bytes")
 }
 
-// openOuterSig is openOuter with the kind's signature length range.
-func openOuterSig(raw []byte, limit, minSig, maxSig int) (*wardenv1.SignedDocument, string) {
+// openOuterSig is openOuter with the kind's signature length range and the
+// reason given when the signature length is outside it.
+func openOuterSig(raw []byte, limit, minSig, maxSig int, sigReason string) (*wardenv1.SignedDocument, string) {
 	if len(raw) > limit {
 		return nil, "document larger than the kind's limit"
 	}
@@ -96,10 +97,8 @@ func openOuterSig(raw []byte, limit, minSig, maxSig int) (*wardenv1.SignedDocume
 		return nil, "key_id is not 32 bytes"
 	case len(doc.GetBody()) == 0:
 		return nil, "empty body"
-	case minSig == ed25519.SignatureSize && len(doc.GetSignature()) != ed25519.SignatureSize:
-		return nil, "signature is not 64 bytes"
 	case len(doc.GetSignature()) < minSig || len(doc.GetSignature()) > maxSig:
-		return nil, "signature length out of range"
+		return nil, sigReason
 	}
 	return doc, ""
 }
@@ -115,7 +114,7 @@ func signedMessage(domain string, body []byte) []byte {
 // verifyEd25519 applies the canonical-S check itself (action-envelope R4a)
 // before pure Ed25519 over the signed message (R6).
 func verifyEd25519(pub ed25519.PublicKey, msg, sig []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || !canonicalS(sig[32:]) {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize || !canonicalS(sig[32:]) {
 		return false
 	}
 	signatureVerifies.Add(1)

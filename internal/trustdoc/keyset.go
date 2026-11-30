@@ -119,7 +119,7 @@ func verifyKeyset(raw []byte, root ed25519.PublicKey) (*Keyset, string) {
 	for _, der := range body.GetReleaseKeys() {
 		pub, err := x509.ParsePKIXPublicKey(der) // canonicalP256 already accepted der
 		ec, ok := pub.(*ecdsa.PublicKey)
-		if err != nil || !ok {
+		if err != nil || !ok || ec.Curve != elliptic.P256() {
 			return nil, "release key is not a canonical P-256 key"
 		}
 		ks.release = append(ks.release, releaseKey{id: sha256.Sum256(der), pub: ec})

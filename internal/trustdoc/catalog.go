@@ -53,7 +53,8 @@ var fixedRollbackKind = map[wardenv1.Primitive]wardenv1.RollbackKind{
 
 // VerifiedCatalog is a playbook catalog that passed VerifyCatalog. Body is
 // the verifier's own decoded copy; callers treat it as read-only, as with
-// Manifest. It satisfies Catalog, so a manifest can be checked against it.
+// Manifest; the executor keeps its own verified copy and nothing outside
+// this package mutates it. It satisfies Catalog, so a manifest can be checked against it.
 type VerifiedCatalog struct {
 	Body *wardenv1.CatalogBody
 	// KeyID is the fingerprint of the release key that signed it.
@@ -96,7 +97,7 @@ func verifyCatalog(raw []byte, ks *Keyset) (*VerifiedCatalog, string) {
 	if ks == nil {
 		return nil, "trust state unavailable"
 	}
-	doc, reason := openOuterSig(raw, MaxCatalogBytes, minECDSASig, maxECDSASig)
+	doc, reason := openOuterSig(raw, MaxCatalogBytes, minECDSASig, maxECDSASig, "signature is not 8 to 72 bytes")
 	if reason != "" {
 		return nil, reason
 	}
