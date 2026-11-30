@@ -31,9 +31,12 @@ import (
 const (
 	tStatus  Type = 0x01
 	tExecute Type = 0x02
+	tManifst Type = 0x05
+
+	// Raw type bytes removed from the M2 closed set (executor-ipc R8 as
+	// amended by warden #101): answered FRAME_INVALID like any unknown type.
 	tKeyset  Type = 0x03
 	tCatalog Type = 0x04
-	tManifst Type = 0x05
 	tCA      Type = 0x06
 	tKeyMin  Type = 0x07
 
@@ -129,9 +132,10 @@ func (c *fakeClock) Advance(d time.Duration) {
 // --- fake handler ---
 
 type earlyCall struct {
-	Peer Peer
-	Type Type
-	Why  Early
+	Peer   Peer
+	Type   Type
+	Why    Early
+	Length uint32
 }
 
 type fakeHandler struct {
@@ -185,10 +189,10 @@ func (h *fakeHandler) AcquireExecute() (func(), bool) {
 
 func earlyPayload(t Type, why Early) []byte { return []byte{0xE0, byte(t), byte(why)} }
 
-func (h *fakeHandler) Early(peer Peer, t Type, why Early) ([]byte, error) {
+func (h *fakeHandler) Early(peer Peer, t Type, why Early, length uint32) ([]byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.earlyN = append(h.earlyN, earlyCall{peer, t, why})
+	h.earlyN = append(h.earlyN, earlyCall{peer, t, why, length})
 	if h.earlyErr != nil {
 		return nil, h.earlyErr
 	}

@@ -333,7 +333,7 @@ func TestClassTableRoots(t *testing.T) {
 	seenOut, seenIn := reachable(out), reachable(in)
 	for name := range v1Table {
 		full := protoreflect.FullName("warden.v1." + name)
-		if name == "IpcRefusal" {
+		if ipcTransportMessages[name] {
 			if seenOut[full] || seenIn[full] {
 				t.Errorf("%s: an unsigned transport answer is reached by a walk", full)
 			}

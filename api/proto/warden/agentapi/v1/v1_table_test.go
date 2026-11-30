@@ -417,6 +417,18 @@ var v1Table = msgTable{
 	"IpcRefusal": {opts: maxMsg(16), fields: []fieldSpec{
 		{1, "code", "E:IpcRefusalCode", req},
 	}},
+	// executor-ipc §4.5 (issue #76): exactly one of the two is present
+	// (hand-written). V5: max_message_bytes is MAX_REPLY_BYTES (49,152).
+	// V6: unsigned_body is the status body, under the 28,672-byte carrier
+	// limit (§4.7), or the trust-result body, under MAX_REPLY_BYTES.
+	"StatusReply": {opts: maxMsg(49152), fields: []fieldSpec{
+		{1, "signed", "M:SignedDocument", none},
+		{2, "unsigned_body", "bytes", maxB(28672)},
+	}},
+	"TrustInstallReply": {opts: maxMsg(49152), fields: []fieldSpec{
+		{1, "signed", "M:SignedDocument", none},
+		{2, "unsigned_body", "bytes", maxB(49152)},
+	}},
 
 	// executor-ipc §4.6.1
 	"ExecutorResultBody": {opts: maxMsg(1024), fields: []fieldSpec{
@@ -697,6 +709,14 @@ var trustDocMessages = map[string]bool{
 	"CatalogBody": true, "CatalogEntry": true, "CatalogStep": true,
 	"ManifestBody": true, "EnabledPlaybook": true,
 	"ReleaseBody": true, "Artifact": true,
+}
+
+// ipcTransportMessages are the IPC reply wrappers (executor-ipc §4.3,
+// §4.5): the agent reads them from the socket and forwards only the signed
+// container or the body inside, never the wrapper (R38), so no walk may
+// reach them.
+var ipcTransportMessages = map[string]bool{
+	"IpcRefusal": true, "StatusReply": true, "TrustInstallReply": true,
 }
 
 // localStateMessages are the warden.v1 messages of action-envelope §4.4a

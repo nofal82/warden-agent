@@ -18,19 +18,16 @@ type bucketCase struct {
 	refill time.Duration // time for one token
 }
 
-// §7: STATUS 2/s burst 10, EXECUTE 2/s burst 10, KEYSET/MANIFEST/CA/0x07
-// 10/min burst 5, CATALOG 4/min burst 2, per (socket, type).
+// §7 for the M2 closed set: STATUS 2/s burst 10, EXECUTE 2/s burst 10,
+// INSTALL_MANIFEST 10/min burst 5, per (socket, type). The removed types
+// have no bucket (FRAME_INVALID first, TestOrder).
 func bucketCases() []bucketCase {
 	var cs []bucketCase
 	for _, root := range []bool{false, true} {
 		cs = append(cs,
 			bucketCase{root, tStatus, 10, 500 * time.Millisecond},
 			bucketCase{root, tExecute, 10, 500 * time.Millisecond},
-			bucketCase{root, tKeyset, 5, 6 * time.Second},
-			bucketCase{root, tCatalog, 2, 15 * time.Second},
 			bucketCase{root, tManifst, 5, 6 * time.Second},
-			bucketCase{root, tCA, 5, 6 * time.Second},
-			bucketCase{root, tKeyMin, 5, 6 * time.Second},
 		)
 	}
 	return cs
@@ -128,7 +125,7 @@ func TestRateLimitIndependence(t *testing.T) {
 			if throttled(t, x.rootPath, bc.ty) {
 				t.Fatal("agent flood throttled the root socket's bucket")
 			}
-			for _, other := range []Type{tStatus, tExecute, tKeyset, tCatalog, tManifst, tCA, tKeyMin} {
+			for _, other := range []Type{tStatus, tExecute, tManifst} {
 				if other == bc.ty {
 					continue
 				}
@@ -153,24 +150,25 @@ func TestLogsNeverCarryPayload(t *testing.T) {
 	x.h.slotHeld = true
 	x.startWith(c)
 	sends := [][]byte{
-		append(hdr(2, tStatus, 0, 32), pad(32)...),          // FRAME_INVALID
-		append(hdr(1, tStatus, 0, 33), pad(33)...),          // FRAME_INVALID length
-		append(hdr(1, tExecute, 0, 32), pad(32)...),         // BUSY
-		append(hdr(1, tKeyset, 0, 32), pad(32)...),          // agent ok type, dispatched
-		append(hdr(1, tCatalog, 0, 300000), pad(300000)...), // early doc invalid
+		append(hdr(2, tStatus, 0, 32), pad(32)...),        // FRAME_INVALID
+		append(hdr(1, tStatus, 0, 33), pad(33)...),        // FRAME_INVALID length
+		append(hdr(1, tExecute, 0, 32), pad(32)...),       // BUSY
+		append(hdr(1, tManifst, 0, 32), pad(32)...),       // agent ok type, dispatched
+		append(hdr(1, tManifst, 0, 40000), pad(40000)...), // early doc invalid
+		append(hdr(1, tKeyset, 0, 32), pad(32)...),        // removed type: FRAME_INVALID
 	}
 	for _, b := range sends {
 		_ = exchange(t, x.agentPath, b)
 	}
 	for _, b := range [][]byte{
-		append(hdr(1, tKeyset, 0, 32), pad(32)...), // PEER_NOT_ALLOWED on root
+		append(hdr(1, tManifst, 0, 32), pad(32)...), // PEER_NOT_ALLOWED on root
 		append(hdr(1, tExecute, 0, 32), pad(32)...),
 	} {
 		_ = exchange(t, x.rootPath, b)
 	}
 	// Payload read then timed out.
 	cl := mustDial(t, x.agentPath)
-	cl.write(append(hdr(1, tCA, 0, 500), pad(100)...))
+	cl.write(append(hdr(1, tManifst, 0, 500), pad(100)...))
 	_, _ = cl.readAll(3 * time.Second)
 	// Throttled with payload attached.
 	for range 12 {

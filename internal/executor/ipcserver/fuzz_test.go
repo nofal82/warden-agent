@@ -90,7 +90,9 @@ func FuzzHeader(f *testing.F) {
 			return
 		}
 		ty := Type(head[1])
-		badHeader := head[0] != 1 || head[2] != 0 || head[3] != 0 || ty < tStatus || ty > tKeyMin
+		// M2 closed set: STATUS, EXECUTE, INSTALL_MANIFEST only (R8 as
+		// amended by warden #101).
+		badHeader := head[0] != 1 || head[2] != 0 || head[3] != 0 || (ty != tStatus && ty != tExecute && ty != tManifst)
 		if badHeader {
 			wantRefusal(t, got, ty, codeFrame)
 			return

@@ -29,8 +29,8 @@ func TestConstants(t *testing.T) {
 	if PeerAgent != 1 || PeerRoot != 2 {
 		t.Fatalf("Peer values %d %d", PeerAgent, PeerRoot)
 	}
-	want := map[Type]byte{TypeStatus: 1, TypeExecute: 2, TypeInstallKeyset: 3, TypeInstallCatalog: 4,
-		TypeInstallManifest: 5, TypeInstallCA: 6, TypeInstallKeysetWithMinimum: 7}
+	// M2 closed set (executor-ipc R8 as amended by warden #101).
+	want := map[Type]byte{TypeStatus: 1, TypeExecute: 2, TypeInstallManifest: 5}
 	for ty, v := range want {
 		if byte(ty) != v {
 			t.Fatalf("type %v = %#x, want %#x", ty, byte(ty), v)
@@ -176,9 +176,16 @@ func TestFrameInvalid(t *testing.T) {
 	for _, r := range []uint16{0x0001, 0x0100, 0x8000, 0xFFFF} {
 		cases = append(cases, fc{fmt.Sprintf("reserved %#x", r), hdr(1, tStatus, r, 0), tStatus})
 	}
-	for _, ty := range []Type{0x00, 0x08, 0x09, 0x7F, 0x80, 0x81, 0x87, 0xFE, 0xFF} {
+	// 0x03, 0x04, 0x06 and 0x07 were removed from the M2 closed set (R8 as
+	// amended by warden #101): any length, either socket, FRAME_INVALID.
+	for _, ty := range []Type{0x00, tKeyset, tCatalog, tCA, tKeyMin, 0x08, 0x09, 0x7F, 0x80, 0x81, 0x87, 0xFE, 0xFF} {
 		cases = append(cases, fc{fmt.Sprintf("type %#x", byte(ty)), hdr(1, ty, 0, 0), ty})
 		cases = append(cases, fc{fmt.Sprintf("type %#x huge length", byte(ty)), hdr(1, ty, 0, math.MaxUint32), ty})
+	}
+	for _, ty := range []Type{tKeyset, tCatalog, tCA, tKeyMin} {
+		for _, n := range []uint32{1, 9, 4096, 16384, 262144} {
+			cases = append(cases, fc{fmt.Sprintf("removed type %#x length %d", byte(ty), n), hdr(1, ty, 0, n), ty})
+		}
 	}
 	for _, n := range []uint32{1, 8, 31, 33, 64, 16384, math.MaxUint32} {
 		cases = append(cases, fc{fmt.Sprintf("status length %d", n), hdr(1, tStatus, 0, n), tStatus})
@@ -256,21 +263,34 @@ func TestOrder(t *testing.T) {
 		}
 		wantDispatched(t, exchange(t, x.agentPath, frame(tStatus, nil)), tStatus)
 	})
-	t.Run("throttle before peer-type on root keyset", func(t *testing.T) {
+	t.Run("throttle before peer-type on root manifest", func(t *testing.T) {
 		x := start(t, defaultCfg())
 		for range 5 {
-			wantRefusal(t, exchange(t, x.rootPath, hdr(1, tKeyset, 0, 10)), tKeyset, codePeer)
+			wantRefusal(t, exchange(t, x.rootPath, hdr(1, tManifst, 0, 10)), tManifst, codePeer)
 		}
-		wantRefusal(t, exchange(t, x.rootPath, hdr(1, tKeyset, 0, 10)), tKeyset, codeThrottle)
+		wantRefusal(t, exchange(t, x.rootPath, hdr(1, tManifst, 0, 10)), tManifst, codeThrottle)
 	})
-	t.Run("throttle before agent 0x07 early answer", func(t *testing.T) {
+	t.Run("throttle before agent manifest early answer", func(t *testing.T) {
 		x := start(t, defaultCfg())
 		for range 5 {
-			wantEarly(t, exchange(t, x.agentPath, hdr(1, tKeyMin, 0, 100)), tKeyMin, EarlyAgentKeysetWithMinimum)
+			wantEarly(t, exchange(t, x.agentPath, hdr(1, tManifst, 0, 0)), tManifst, EarlyDocInvalid)
 		}
-		wantRefusal(t, exchange(t, x.agentPath, hdr(1, tKeyMin, 0, 100)), tKeyMin, codeThrottle)
+		wantRefusal(t, exchange(t, x.agentPath, hdr(1, tManifst, 0, 0)), tManifst, codeThrottle)
 		if n := x.h.counts().earlyN; n != 5 {
 			t.Fatalf("%d signed early replies, want 5 (rate limit bounds signatures)", n)
+		}
+	})
+	t.Run("removed types are FRAME_INVALID before the rate limit", func(t *testing.T) {
+		x := start(t, defaultCfg())
+		for _, path := range []string{x.agentPath, x.rootPath} {
+			for _, ty := range []Type{tKeyset, tCatalog, tCA, tKeyMin} {
+				for range 12 { // above every former burst
+					wantRefusal(t, exchange(t, path, hdr(1, ty, 0, 100)), ty, codeFrame)
+				}
+			}
+		}
+		if n := x.h.counts(); n != (counts{}) {
+			t.Fatalf("handler touched by removed types: %+v", n)
 		}
 	})
 	t.Run("throttle before result key", func(t *testing.T) {
@@ -327,29 +347,14 @@ func TestOrder(t *testing.T) {
 // --- R10 peer-type table and R12 lengths ---
 
 func TestRootPeerNotAllowed(t *testing.T) {
-	for _, ty := range []Type{tKeyset, tCatalog, tManifst} {
-		for _, n := range []uint32{0, 1, 10, 4096, 262144, 262145, math.MaxUint32} {
+	for _, ty := range []Type{tManifst} {
+		for _, n := range []uint32{0, 1, 10, 4096, 32768, 32769, 262144, math.MaxUint32} {
 			x := start(t, defaultCfg())
 			// Header only: refused before the payload is read.
 			wantRefusal(t, exchange(t, x.rootPath, hdr(1, ty, 0, n)), ty, codePeer)
 			if c := x.h.counts(); c.dispatches != 0 || c.earlyN != 0 {
 				t.Fatalf("type %#x length %d reached the handler: %+v", byte(ty), n, c)
 			}
-		}
-	}
-}
-
-func TestAgentKeysetWithMinimum(t *testing.T) {
-	for _, n := range []uint32{0, 8, 9, 100, 4104, 4105, math.MaxUint32} {
-		x := start(t, defaultCfg())
-		// Header only: the answer must come without reading the payload.
-		wantEarly(t, exchange(t, x.agentPath, hdr(1, tKeyMin, 0, n)), tKeyMin, EarlyAgentKeysetWithMinimum)
-		e := x.h.earlyCalls()
-		if len(e) != 1 || e[0] != (earlyCall{PeerAgent, tKeyMin, EarlyAgentKeysetWithMinimum}) {
-			t.Fatalf("Early calls %+v", e)
-		}
-		if x.h.counts().dispatches != 0 {
-			t.Fatal("agent 0x07 dispatched")
 		}
 	}
 }
@@ -373,12 +378,7 @@ func lengthCases() []lenCase {
 	}
 	add(false, tExecute, []int{1, 2, 16384}, []int{16385, 16386, 1 << 20}, EarlyOversized)
 	add(false, tExecute, nil, []int{0}, EarlyMalformed)
-	add(false, tKeyset, []int{1, 4096}, []int{0, 4097, 262145}, EarlyDocInvalid)
-	add(false, tCatalog, []int{1, 262144}, []int{0, 262145, 1 << 24}, EarlyDocInvalid)
-	add(false, tManifst, []int{1, 32768}, []int{0, 32769}, EarlyDocInvalid)
-	add(false, tCA, []int{1, 16384}, []int{0, 16385}, EarlyDocInvalid)
-	add(true, tCA, []int{1, 16384}, []int{0, 16385}, EarlyDocInvalid)
-	add(true, tKeyMin, []int{9, 10, 4104}, []int{0, 1, 8, 4105, 262144}, EarlyDocInvalid)
+	add(false, tManifst, []int{1, 32768}, []int{0, 32769, 262145, 1 << 24}, EarlyDocInvalid)
 	return cs
 }
 
@@ -393,7 +393,8 @@ func TestLengthLimits(t *testing.T) {
 			got := exchange(t, path, hdr(1, tc.ty, 0, u32(tc.n)))
 			wantEarly(t, got, tc.ty, tc.early)
 			e := x.h.earlyCalls()
-			if len(e) != 1 || e[0] != (earlyCall{peer, tc.ty, tc.early}) {
+			// Early receives the header length (#76: received_length).
+			if len(e) != 1 || e[0] != (earlyCall{peer, tc.ty, tc.early, u32(tc.n)}) {
 				t.Fatalf("type %#x length %d: Early calls %+v", byte(tc.ty), tc.n, e)
 			}
 			if x.h.counts().dispatches != 0 {
@@ -433,7 +434,7 @@ func TestPayloadShort(t *testing.T) {
 	}{
 		{tStatus, 32, 0, false}, {tStatus, 32, 31, false}, {tStatus, 32, 10, true},
 		{tExecute, 100, 99, false}, {tExecute, 16384, 0, true},
-		{tCatalog, 262144, 1000, false}, {tCA, 50, 1, true},
+		{tManifst, 32768, 1000, false}, {tManifst, 50, 1, true},
 	} {
 		x := start(t, defaultCfg())
 		cl := mustDial(t, x.agentPath)
@@ -506,7 +507,7 @@ func TestHandlerFailures(t *testing.T) {
 		x.h.earlyErr = errors.New("FAKE-SIGN-FAILURE")
 		x.startWith(defaultCfg())
 		wantNothing(t, exchangeOnce(t, x.agentPath, hdr(1, tExecute, 0, 16385)))
-		wantNothing(t, exchangeOnce(t, x.agentPath, hdr(1, tKeyMin, 0, 9)))
+		wantNothing(t, exchangeOnce(t, x.agentPath, hdr(1, tManifst, 0, 0)))
 		eventually(t, 2*time.Second, "release", func() bool { return x.h.counts().releases == 1 })
 	})
 	for _, tc := range []struct {
@@ -556,9 +557,8 @@ func TestExecuteGates(t *testing.T) {
 		waitStarted(t, x.h, 1)
 		wantRefusal(t, exchange(t, x.agentPath, frame(tExecute, []byte("FAKE-ENV-2"))), tExecute, codeBusy)
 		wantDispatched(t, exchange(t, x.agentPath, frame(tStatus, nil)), tStatus)
-		wantDispatched(t, exchange(t, x.agentPath, frame(tCA, []byte("FAKE-PEM"))), tCA)
+		wantDispatched(t, exchange(t, x.agentPath, frame(tManifst, []byte("FAKE-MANIFEST"))), tManifst)
 		wantDispatched(t, exchange(t, x.rootPath, frame(tStatus, nil)), tStatus)
-		wantDispatched(t, exchange(t, x.rootPath, frame(tKeyMin, make([]byte, 20))), tKeyMin)
 		close(unblock)
 		got, closed := first.readAll(3 * time.Second)
 		if !closed {
@@ -593,7 +593,7 @@ func TestShutdown(t *testing.T) {
 		}
 	})
 	t.Run("payload completes after stop", func(t *testing.T) {
-		for _, ty := range []Type{tStatus, tExecute, tCA} {
+		for _, ty := range []Type{tStatus, tExecute, tManifst} {
 			x := start(t, slow)
 			cl := mustDial(t, x.agentPath)
 			b := frame(ty, append([]byte("PAYLOAD-MARKER"), make([]byte, 18)...))

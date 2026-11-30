@@ -184,7 +184,10 @@ func TestRedactClassInR5Scope(t *testing.T) {
 	// of the executor bodies, or the check above proves nothing for them.
 	seen := reachable(roots)
 	for name := range v1Table {
-		if name == "IpcRefusal" { // an unsigned transport answer, not forwarded
+		if ipcTransportMessages[name] { // transport wrappers, never forwarded as such
+			if seen[protoreflect.FullName("warden.v1."+name)] {
+				t.Errorf("warden.v1.%s: an IPC reply wrapper is reached by the R5 walk", name)
+			}
 			continue
 		}
 		// The trust documents travel to the server as opaque signed bytes
