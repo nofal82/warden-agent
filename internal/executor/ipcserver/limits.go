@@ -35,13 +35,9 @@ func newLimits(now time.Time) *limits {
 		return &bucket{tokens: burst, burst: burst, perSec: perSec, last: now}
 	}
 	return &limits{buckets: map[Type]*bucket{
-		TypeStatus:                   rate(2, 10),
-		TypeExecute:                  rate(2, 10),
-		TypeInstallKeyset:            rate(10.0/60, 5),
-		TypeInstallManifest:          rate(10.0/60, 5),
-		TypeInstallCA:                rate(10.0/60, 5),
-		TypeInstallKeysetWithMinimum: rate(10.0/60, 5),
-		TypeInstallCatalog:           rate(4.0/60, 2),
+		TypeStatus:          rate(2, 10),
+		TypeExecute:         rate(2, 10),
+		TypeInstallManifest: rate(10.0/60, 5),
 	}}
 }
 

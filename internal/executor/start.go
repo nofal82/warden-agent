@@ -12,18 +12,27 @@ import (
 
 // Paths are the executor's fixed file locations (agent-packaging §4.3).
 type Paths struct {
-	Conf      string
-	Seed      string
-	SocketDir string
+	Conf, Seed, SocketDir         string
+	ServerID, RootKey, Keyset     string
+	Catalog, Manifest, TrustState string
+	TrustLock, ControlPlaneCA     string
 }
 
 // DefaultPaths returns the production locations. It is a function over
 // constants, not a variable, so no linked package can redirect them.
 func DefaultPaths() Paths {
 	return Paths{
-		Conf:      "/etc/warden-executor/executor.conf",
-		Seed:      "/etc/warden-executor/result-key.seed",
-		SocketDir: "/run/warden-executor",
+		Conf:           "/etc/warden-executor/executor.conf",
+		Seed:           "/etc/warden-executor/result-key.seed",
+		SocketDir:      "/run/warden-executor",
+		ServerID:       "/etc/warden-executor/server-id",
+		RootKey:        "/etc/warden-executor/root-key.pub",
+		Keyset:         "/etc/warden-executor/envelope-keys/keyset",
+		Catalog:        "/etc/warden-executor/catalog",
+		Manifest:       "/etc/warden-executor/manifest",
+		TrustState:     "/var/lib/warden-executor/trust-state",
+		TrustLock:      "/var/lib/warden-executor/trust-state.lock",
+		ControlPlaneCA: "/etc/warden-agent/controlplane-ca.pem",
 	}
 }
 

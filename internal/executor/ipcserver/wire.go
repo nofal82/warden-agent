@@ -17,33 +17,30 @@ const (
 	PeerRoot  Peer = 2
 )
 
-// Type is a request type of §4.2; there are no others (R8).
+// Type is a request type of the M2 closed set (R8 as amended by warden
+// #101): 0x03, 0x04, 0x06 and 0x07 stay reserved until M3 and are refused
+// FRAME_INVALID like any unknown type.
 type Type uint8
 
-// Request types of §4.2.
+// Request types served in M2.
 const (
-	TypeStatus                   Type = 0x01
-	TypeExecute                  Type = 0x02
-	TypeInstallKeyset            Type = 0x03
-	TypeInstallCatalog           Type = 0x04
-	TypeInstallManifest          Type = 0x05
-	TypeInstallCA                Type = 0x06
-	TypeInstallKeysetWithMinimum Type = 0x07
+	TypeStatus          Type = 0x01
+	TypeExecute         Type = 0x02
+	TypeInstallManifest Type = 0x05
 )
 
 // ReplyRefusal is the reply type of an unsigned protocol refusal (§4.3).
 const ReplyRefusal = 0xFF
 
 // Early names why a request is answered with a signed reply before its
-// payload is read (R10, R12).
+// payload is read (R12).
 type Early uint8
 
 // Early reasons.
 const (
-	EarlyOversized              Early = 1 // EXECUTE over MAX_ENVELOPE_BYTES
-	EarlyMalformed              Early = 2 // EXECUTE with length 0
-	EarlyDocInvalid             Early = 3 // INSTALL_* length out of range
-	EarlyAgentKeysetWithMinimum Early = 4 // 0x07 from the agent
+	EarlyOversized  Early = 1 // EXECUTE over MAX_ENVELOPE_BYTES
+	EarlyMalformed  Early = 2 // EXECUTE with length 0
+	EarlyDocInvalid Early = 3 // INSTALL_MANIFEST length out of range
 )
 
 const (
@@ -59,12 +56,8 @@ type rule struct {
 }
 
 var rules = map[Type]rule{
-	TypeExecute:                  {1, maxEnvelope, true, false},
-	TypeInstallKeyset:            {1, 4_096, true, false},
-	TypeInstallCatalog:           {1, 262_144, true, false},
-	TypeInstallManifest:          {1, 32_768, true, false},
-	TypeInstallCA:                {1, 16_384, true, true},
-	TypeInstallKeysetWithMinimum: {9, 4_104, false, true},
+	TypeExecute:         {1, maxEnvelope, true, false},
+	TypeInstallManifest: {1, 32_768, true, false},
 }
 
 type header struct {

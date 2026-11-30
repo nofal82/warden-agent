@@ -20,6 +20,7 @@ package warden.v1;
 
 import "warden/v1/options.proto";
 import "warden/v1/primitive_result.proto";
+import "warden/v1/trust_document.proto";
 import "warden/v1/typed_request.proto";
 
 option go_package = "github.com/nofal82/warden-agent/api/proto/warden/v1;wardenv1";
@@ -40,6 +41,25 @@ enum TrustKind {
 message IpcRefusal {
   option (max_message_bytes) = 16;
   IpcRefusalCode code = 1 [(required) = true];
+}
+
+// StatusReply is the payload of reply type 0x81 (executor-ipc §4.5):
+// exactly one field is present, signed while the result key is available
+// and the bare body otherwise (R31). Both present or neither is invalid.
+message StatusReply {
+  option (max_message_bytes) = 49152;
+  SignedDocument signed = 1;
+  // The ExecutorStatusBody bytes, under the 28,672-byte carrier limit (§4.7).
+  bytes unsigned_body = 2 [(max_bytes) = 28672];
+}
+
+// TrustInstallReply is the payload of reply types 0x83–0x87, as
+// StatusReply but carrying a TrustInstallResultBody (§4.5).
+message TrustInstallReply {
+  option (max_message_bytes) = 49152;
+  SignedDocument signed = 1;
+  // The TrustInstallResultBody bytes; MAX_REPLY_BYTES bounds the reply.
+  bytes unsigned_body = 2 [(max_bytes) = 49152];
 }
 
 enum IpcRefusalCode {

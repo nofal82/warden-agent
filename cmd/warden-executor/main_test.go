@@ -43,6 +43,11 @@ func tree(t *testing.T) (rootfile.Policy, executor.Paths) {
 		Conf:      filepath.Join(etc, "executor.conf"),
 		Seed:      filepath.Join(etc, "result-key.seed"),
 		SocketDir: run,
+		// No trust files: the trust state fails closed (#76).
+		ServerID: filepath.Join(etc, "server-id"), RootKey: filepath.Join(etc, "root-key.pub"),
+		Keyset: filepath.Join(etc, "keyset"), Catalog: filepath.Join(etc, "catalog"),
+		Manifest: filepath.Join(etc, "manifest"), TrustState: filepath.Join(etc, "trust-state"),
+		TrustLock: filepath.Join(etc, "trust-state.lock"), ControlPlaneCA: filepath.Join(etc, "controlplane-ca.pem"),
 	}
 }
 
@@ -186,10 +191,10 @@ func TestUnitMatchesSpec(t *testing.T) {
 	}
 }
 
-// TestRunServesAgentSocketWithoutAnswering: until #76 and #77 every
-// request that passes the IPC checks is closed with no reply, so nothing
-// unsigned is answered and no primitive runs (executor-ipc R43).
-func TestRunServesAgentSocketWithoutAnswering(t *testing.T) {
+// TestRunServesStatusNotExecute: STATUS is answered (reply type 0x81, #76)
+// even with the trust state failed closed; until #77 an EXECUTE is closed
+// with no reply, so no primitive runs (executor-ipc R43).
+func TestRunServesStatusNotExecute(t *testing.T) {
 	p, paths := tree(t)
 	conf := "agent_uid=" + strconv.Itoa(os.Getuid()) + "\nsocket_gid=" + strconv.Itoa(os.Getgid()) + "\n"
 	if err := os.Remove(paths.Conf); err != nil {
@@ -211,8 +216,8 @@ func TestRunServesAgentSocketWithoutAnswering(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, req := range [][]byte{
-		{1, 0x01, 0, 0, 0, 0, 0, 0}, // STATUS: Dispatch
-		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early
+		{1, 0x01, 0, 0, 0, 0, 0, 0}, // STATUS: Dispatch, answered
+		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early, not yet
 	} {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "unix", sock)
@@ -225,8 +230,13 @@ func TestRunServesAgentSocketWithoutAnswering(t *testing.T) {
 		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		if n, _ := c.Read(make([]byte, 64)); n != 0 {
-			t.Fatalf("type %#x answered with %d bytes before #76/#77", req[1], n)
+		out := make([]byte, 64)
+		n, _ := c.Read(out)
+		if req[1] == 0x01 && (n < 8 || out[1] != 0x81) {
+			t.Fatalf("STATUS answered with %d bytes %x, want a 0x81 reply", n, out[:n])
+		}
+		if req[1] == 0x02 && n != 0 {
+			t.Fatalf("EXECUTE answered with %d bytes before #77", n)
 		}
 		_ = c.Close()
 	}
