@@ -233,14 +233,15 @@ func unitCategories(cs []wardenv1.UnitCategory) bool {
 	return true
 }
 
-// renewalUnits: 0 … 4 names of the typed-action-catalog §4.2 service unit
-// pattern (which also forbids `..`), sorted and distinct.
+// renewalUnits: 0 … 4 concrete names of the typed-action-catalog §4.2
+// service unit pattern (which also forbids `..`), sorted and distinct. A
+// template name such as name@.service is refused (Nofal, 2026-11-30, #86).
 func renewalUnits(units []string) bool {
 	if len(units) > maxRenewalUnits || !sortedStrings(units) {
 		return false
 	}
 	for _, u := range units {
-		if !serviceUnitRE.MatchString(u) || strings.Contains(u, "..") {
+		if !serviceUnitRE.MatchString(u) || strings.Contains(u, "..") || strings.HasSuffix(u, "@.service") {
 			return false
 		}
 	}
