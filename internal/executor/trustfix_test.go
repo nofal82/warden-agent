@@ -94,7 +94,7 @@ const (
 	hcNoServerID   = wardenv1.HealthCondition_HEALTH_CONDITION_SERVER_IDENTITY_MISSING
 	hcHashMismatch = wardenv1.HealthCondition_HEALTH_CONDITION_DOCUMENT_HASH_MISMATCH
 	hcStore        = wardenv1.HealthCondition_HEALTH_CONDITION_STORE_UNAVAILABLE
-	hcNoSeed  = wardenv1.HealthCondition_HEALTH_CONDITION_RESULT_KEY_MISSING_OR_INVALID
+	hcNoSeed       = wardenv1.HealthCondition_HEALTH_CONDITION_RESULT_KEY_MISSING_OR_INVALID
 	hcCAUnreadable = wardenv1.HealthCondition_HEALTH_CONDITION_CONTROLPLANE_CA_FILE_UNREADABLE
 	hcDBFile       = wardenv1.HealthCondition_HEALTH_CONDITION_DB_CONDITIONS_FILE_UNREADABLE
 )
@@ -580,7 +580,7 @@ func (fx *trustFix) snapshot() map[string]fileSnap {
 			case fi.Mode()&fs.ModeSymlink != 0:
 				s.link, _ = os.Readlink(p)
 			case fi.Mode().IsRegular():
-				b, err := os.ReadFile(p)
+				b, err := os.ReadFile(filepath.Clean(p)) // p comes from the fixture's own temp-tree walk
 				if err != nil {
 					fx.t.Fatal(err)
 				}
