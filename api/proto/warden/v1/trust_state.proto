@@ -1,0 +1,106 @@
+// Trust-state file: the executor's root-only record of the highest accepted
+// keyset, catalog and manifest, the recovery state and the frozen
+// playbooks, stored at /var/lib/warden-executor/trust-state.
+//
+// Source of truth: warden/specs/action-envelope.md §4.4a (R34a, R37, R42,
+// R43); format stability: signing-and-updates.md R58.
+// Field and enum numbers are final wire numbers: never renumber or reuse
+// one; remove one only by reserving its number and name. The V1 format is
+// fixed: any change to fields or limits is a new format_version with a
+// tested migration and a spec revision (§4.4a).
+//
+// The file never leaves the server and the agent never reads it, so no
+// field carries a redact_class. Limits below are descriptor data only
+// (decision 0008); the executor's parser keeps its hand-written checks of
+// every presence rule, combination and cross-field rule of §4.4a and never
+// reads the options.
+//
+// Timestamps are int64 Unix seconds, as in the envelope.
+
+syntax = "proto3";
+
+package warden.v1;
+
+import "warden/v1/executor.proto";
+import "warden/v1/options.proto";
+
+option go_package = "github.com/nofal82/warden-agent/api/proto/warden/v1;wardenv1";
+
+// TrustStateFile is the whole file (§4.4a). MAX_TRUST_STATE_BYTES.
+message TrustStateFile {
+  option (max_message_bytes) = 16384;
+  // Exactly 1.
+  uint32 format_version = 1 [
+    (min_uint) = 1,
+    (max_uint) = 1
+  ];
+  // RECORDED + KNOWN.
+  TrustRecord keyset = 2 [(required) = true];
+  // RECORDED + KNOWN.
+  TrustRecord catalog = 3 [(required) = true];
+  // RECORDED + KNOWN, RECORDED + UNKNOWN (after a repair) or
+  // NONE_ACCEPTED + UNKNOWN (written only by the installer).
+  TrustRecord manifest = 4 [(required) = true];
+  RecoveryState recovery_state = 5 [(required) = true];
+  // Exactly 24 bytes (R37), present only when PENDING or CLEARED.
+  bytes recovery_id = 6 [(max_bytes) = 24];
+  // 1 … 2^63 − 1, present only when PENDING or CLEARED.
+  int64 recovery_time = 7;
+  // FLOOR_RECORDED exactly when CLEARED (R37).
+  FloorState floor_state = 8 [(required) = true];
+  // 1 … 2^63 − 1, present only when FLOOR_RECORDED; not lower than
+  // recovery_time (R37).
+  int64 recovery_floor = 9;
+  // 0–64, strictly sorted by playbook_id; frozen_at 1 … 2^63 − 1
+  // (hand-written: FrozenPlaybook is shared with the status body).
+  repeated FrozenPlaybook frozen = 10 [
+    (max_count) = 64,
+    (sorted_by) = "playbook_id"
+  ];
+  // 0–64, strictly sorted by playbook_id; the last unfrozen_at per
+  // playbook (R42, R43). A playbook may be in both lists.
+  repeated UnfrozenPlaybook unfrozen = 11 [
+    (max_count) = 64,
+    (sorted_by) = "playbook_id"
+  ];
+}
+
+// TrustRecord is the record of one document kind; the kind is the field
+// of TrustStateFile that holds it, so there is no kind field.
+message TrustRecord {
+  // NONE_ACCEPTED only in manifest.
+  SequenceState sequence_state = 1 [(required) = true];
+  // 1 … 2^63 − 1, present only when RECORDED.
+  uint64 sequence = 2 [(max_uint) = 9223372036854775807];
+  // UNKNOWN only in manifest.
+  HashState hash_state = 3 [(required) = true];
+  // SHA-256 of the document's signed bytes: 32 bytes, present only when
+  // KNOWN.
+  bytes hash = 4 [(max_bytes) = 32];
+}
+
+// UnfrozenPlaybook is the last time a playbook's freeze was cleared.
+message UnfrozenPlaybook {
+  // action-envelope §4.2 pattern.
+  string playbook_id = 1 [
+    (max_bytes) = 63,
+    (pattern) = "^[a-z][a-z0-9-]{1,62}$"
+  ];
+  int64 unfrozen_at = 2 [
+    (min_int) = 1,
+    (max_int) = 9223372036854775807
+  ];
+}
+
+enum RecoveryState {
+  RECOVERY_STATE_UNSPECIFIED = 0;
+  RECOVERY_STATE_NO_RECOVERY = 1;
+  RECOVERY_STATE_PENDING = 2;
+  RECOVERY_STATE_CLEARED = 3;
+}
+
+enum FloorState {
+  FLOOR_STATE_UNSPECIFIED = 0;
+  FLOOR_STATE_NO_FLOOR = 1;
+  FLOOR_STATE_FLOOR_RECORDED = 2;
+}

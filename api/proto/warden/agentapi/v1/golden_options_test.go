@@ -192,6 +192,14 @@ func TestRedactClassInR5Scope(t *testing.T) {
 		if trustDocMessages[name] {
 			continue
 		}
+		// The trust-state file never leaves the server's root-only
+		// directory and the agent never reads it (issue #87).
+		if localStateMessages[name] {
+			if seen[protoreflect.FullName("warden.v1."+name)] {
+				t.Errorf("warden.v1.%s: local trust state is reached by the R5 walk", name)
+			}
+			continue
+		}
 		// The envelope and the requests travel to the server, never back,
 		// so they are outside R5's walk.
 		if md := messageByName(t, protoreflect.FullName("warden.v1."+name)); preM1Files[md.ParentFile().Path()] {

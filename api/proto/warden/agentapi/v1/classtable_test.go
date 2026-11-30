@@ -341,8 +341,10 @@ func TestClassTableRoots(t *testing.T) {
 		}
 		// The envelope and the requests are carried only as opaque signed
 		// bytes (agent-api R22), and so are the trust documents
-		// (TrustDocument.document; issue #68), so no walk may reach them.
-		if preM1Files[messageByName(t, full).ParentFile().Path()] || trustDocMessages[name] {
+		// (TrustDocument.document; issue #68), so no walk may reach them;
+		// nor may it reach the local trust-state file (issue #87).
+		if preM1Files[messageByName(t, full).ParentFile().Path()] || trustDocMessages[name] ||
+			localStateMessages[name] {
 			if seenOut[full] || seenIn[full] {
 				t.Errorf("%s: an envelope or request message is reached by a walk", full)
 			}

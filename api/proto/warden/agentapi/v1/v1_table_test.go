@@ -653,6 +653,38 @@ var v1Table = msgTable{
 		// 1 … 64 MiB.
 		{4, "size", "uint64", o(minU(1), maxU(67108864))},
 	}},
+	// action-envelope §4.4a (issue #87): the executor's local trust-state
+	// file. V5: max_message_bytes is MAX_TRUST_STATE_BYTES (16 KiB). V1:
+	// recovery_id, recovery_time, sequence, hash and recovery_floor are
+	// "present only when"; their least lengths and values stay
+	// hand-written, and the int64 fields carry no option. Local root-only
+	// state the agent never reads, so no redact_class.
+	"TrustStateFile": {opts: maxMsg(16384), fields: []fieldSpec{
+		{1, "format_version", "uint32", formatV1},
+		{2, "keyset", "M:TrustRecord", req},
+		{3, "catalog", "M:TrustRecord", req},
+		{4, "manifest", "M:TrustRecord", req},
+		{5, "recovery_state", "E:RecoveryState", req},
+		// R37: exactly 24 when present.
+		{6, "recovery_id", "bytes", maxB(24)},
+		{7, "recovery_time", "int64", none},
+		{8, "floor_state", "E:FloorState", req},
+		{9, "recovery_floor", "int64", none},
+		{10, "frozen", "repeated M:FrozenPlaybook", o(maxC(64), sortedBy("playbook_id"))},
+		{11, "unfrozen", "repeated M:UnfrozenPlaybook", o(maxC(64), sortedBy("playbook_id"))},
+	}},
+	"TrustRecord": {opts: none, fields: []fieldSpec{
+		{1, "sequence_state", "E:SequenceState", req},
+		// V1: 1 … 2^63 − 1 when RECORDED, absent otherwise.
+		{2, "sequence", "uint64", maxU(1<<63 - 1)},
+		{3, "hash_state", "E:HashState", req},
+		// V1: exactly 32 (SHA-256) when KNOWN, absent otherwise.
+		{4, "hash", "bytes", maxB(32)},
+	}},
+	"UnfrozenPlaybook": {opts: none, fields: []fieldSpec{
+		{1, "playbook_id", "string", o(maxB(63), pat(playbookID))},
+		{2, "unfrozen_at", "int64", o(minI(1), maxI(1<<63-1))},
+	}},
 }
 
 // trustDocMessages are the warden.v1 messages of signing-and-updates
@@ -665,6 +697,14 @@ var trustDocMessages = map[string]bool{
 	"CatalogBody": true, "CatalogEntry": true, "CatalogStep": true,
 	"ManifestBody": true, "EnabledPlaybook": true,
 	"ReleaseBody": true, "Artifact": true,
+}
+
+// localStateMessages are the warden.v1 messages of action-envelope §4.4a
+// (issue #87): the executor's trust-state file, local root-only state the
+// agent never reads or writes. No class-table walk may reach them, and
+// they are outside redaction.md R5's walk.
+var localStateMessages = map[string]bool{
+	"TrustStateFile": true, "TrustRecord": true, "UnfrozenPlaybook": true,
 }
 
 // validityEntry is the row of CaEntry and CheckpointKeyEntry

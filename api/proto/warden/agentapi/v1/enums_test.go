@@ -101,6 +101,9 @@ var v1Enums = enumTable{
 	"SequenceState": {"RECORDED", "NONE_ACCEPTED"},
 	"HashState":     {"KNOWN", "UNKNOWN"},
 	"TrustState":    {"AVAILABLE", "RECOVERY_IN_PROGRESS", "LOCK_FILE_MISSING", "NEEDS_REPAIR"},
+	// action-envelope §4.4a (issue #87)
+	"RecoveryState": {"NO_RECOVERY", "PENDING", "CLEARED"},
+	"FloorState":    {"NO_FLOOR", "FLOOR_RECORDED"},
 	// executor-ipc §4.9
 	"HealthCondition": {"RECOVERY_IN_PROGRESS", "LOCK_FILE_MISSING", "TRUST_STATE_NEEDS_REPAIR",
 		"SERVER_IDENTITY_MISSING", "DOCUMENT_HASH_MISMATCH", "RECOVERY_PENDING",
