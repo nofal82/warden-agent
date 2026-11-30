@@ -2,7 +2,9 @@ package trustdoc
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"sync/atomic"
 
@@ -17,12 +19,14 @@ import (
 // document.
 const (
 	DomainKeyset   = "warden/v1/envelope-keyset"
+	DomainCatalog  = "warden/v1/playbook-catalog"
 	DomainManifest = "warden/v1/server-manifest"
 )
 
 // Raw size limits of §4.2, checked before any parsing (R3).
 const (
 	MaxKeysetBytes   = 4096
+	MaxCatalogBytes  = 262144
 	MaxManifestBytes = 32768
 )
 
@@ -40,6 +44,7 @@ type Code string
 // trust documents have no separate code for them (§4.1).
 const (
 	CodeKeysetInvalid   Code = "KEYSET_INVALID"
+	CodeCatalogInvalid  Code = "CATALOG_INVALID"
 	CodeManifestInvalid Code = "MANIFEST_INVALID"
 )
 
@@ -62,11 +67,24 @@ var (
 	signatureVerifies atomic.Uint64
 )
 
+// Signature lengths of §4.1: Ed25519 exactly 64 bytes; ECDSA as ASN.1 DER
+// of 8 … 72 bytes.
+const (
+	minECDSASig = 8
+	maxECDSASig = 72
+)
+
 // openOuter checks the raw size limit, then strictly decodes the outer
 // container: key_id exactly 32 bytes, a non-empty body, and an Ed25519
-// signature of exactly 64 bytes (§4.1; both kinds here are Ed25519, so the
-// ECDSA range of the contract option is refused).
+// signature of exactly 64 bytes (§4.1). The keyset and the manifest are
+// Ed25519 kinds, so the ECDSA range of the contract option is refused.
 func openOuter(raw []byte, limit int) (*wardenv1.SignedDocument, string) {
+	return openOuterSig(raw, limit, ed25519.SignatureSize, ed25519.SignatureSize, "signature is not 64 bytes")
+}
+
+// openOuterSig is openOuter with the kind's signature length range and the
+// reason given when the signature length is outside it.
+func openOuterSig(raw []byte, limit, minSig, maxSig int, sigReason string) (*wardenv1.SignedDocument, string) {
 	if len(raw) > limit {
 		return nil, "document larger than the kind's limit"
 	}
@@ -79,8 +97,8 @@ func openOuter(raw []byte, limit int) (*wardenv1.SignedDocument, string) {
 		return nil, "key_id is not 32 bytes"
 	case len(doc.GetBody()) == 0:
 		return nil, "empty body"
-	case len(doc.GetSignature()) != ed25519.SignatureSize:
-		return nil, "signature is not 64 bytes"
+	case len(doc.GetSignature()) < minSig || len(doc.GetSignature()) > maxSig:
+		return nil, sigReason
 	}
 	return doc, ""
 }
@@ -96,7 +114,7 @@ func signedMessage(domain string, body []byte) []byte {
 // verifyEd25519 applies the canonical-S check itself (action-envelope R4a)
 // before pure Ed25519 over the signed message (R6).
 func verifyEd25519(pub ed25519.PublicKey, msg, sig []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || !canonicalS(sig[32:]) {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize || !canonicalS(sig[32:]) {
 		return false
 	}
 	signatureVerifies.Add(1)
@@ -129,9 +147,28 @@ func canonicalS(s []byte) bool {
 // caller that reuses raw cannot make the decoded bytes differ from the
 // signed ones. It returns the R7 document hash.
 func verifyAndDecode(pub ed25519.PublicKey, domain string, doc *wardenv1.SignedDocument, m proto.Message) ([sha256.Size]byte, string) {
+	return verifyThenDecode(domain, doc, m, func(msg, sig []byte) bool { return verifyEd25519(pub, msg, sig) })
+}
+
+// verifyP256 is ECDSA P-256 with SHA-256 over the signed message, through
+// the standard library's ASN.1 verifier only (R6). The key's curve was
+// checked when the keyset was verified; it is checked again here so no
+// other curve can reach VerifyASN1.
+func verifyP256(pub *ecdsa.PublicKey, msg, sig []byte) bool {
+	if pub == nil || pub.Curve != elliptic.P256() {
+		return false
+	}
+	digest := sha256.Sum256(msg)
+	signatureVerifies.Add(1)
+	return ecdsa.VerifyASN1(pub, digest[:], sig)
+}
+
+// verifyThenDecode is the shared order of every kind: verify the signature
+// over DOMAIN || 0x00 || body with the kind's verifier, then decode.
+func verifyThenDecode(domain string, doc *wardenv1.SignedDocument, m proto.Message, verify func(msg, sig []byte) bool) ([sha256.Size]byte, string) {
 	body := bytes.Clone(doc.GetBody())
 	msg := signedMessage(domain, body)
-	if !verifyEd25519(pub, msg, doc.GetSignature()) {
+	if !verify(msg, doc.GetSignature()) {
 		return [sha256.Size]byte{}, "bad signature"
 	}
 	bodyDecodes.Add(1)

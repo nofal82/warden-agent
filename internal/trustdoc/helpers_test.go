@@ -118,19 +118,43 @@ func p256GeneratorDER(tb testing.TB) []byte {
 	return der
 }
 
-// fixture holds one trust root and the keys a valid keyset names.
+// newP256 generates a P-256 release key the catalog tests can sign with.
+func newP256(tb testing.TB) *ecdsa.PrivateKey {
+	tb.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		tb.Fatalf("ecdsa key: %v", err)
+	}
+	return k
+}
+
+// p256DER is the canonical 91-byte SubjectPublicKeyInfo of k's public key.
+func p256DER(tb testing.TB, k *ecdsa.PrivateKey) []byte {
+	tb.Helper()
+	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if err != nil {
+		tb.Fatalf("marshal SPKI: %v", err)
+	}
+	return der
+}
+
+// fixture holds one trust root and the keys a valid keyset names. rel is
+// the DER of relKey, the keyset's only release key.
 type fixture struct {
 	root, env, man, cp edKey
 	ca                 []byte
 	rel                []byte
+	relKey             *ecdsa.PrivateKey
 }
 
 func newFixture(tb testing.TB) *fixture {
 	tb.Helper()
+	rk := newP256(tb)
 	return &fixture{
 		root: newKey(tb), env: newKey(tb), man: newKey(tb), cp: newKey(tb),
-		ca:  randBytes(tb, 32),
-		rel: ecdsaDER(tb, elliptic.P256()),
+		ca:     randBytes(tb, 32),
+		rel:    p256DER(tb, rk),
+		relKey: rk,
 	}
 }
 
@@ -305,6 +329,10 @@ func wantRejected(tb testing.TB, got any, err error, code Code) {
 	case *Manifest:
 		if v != nil {
 			tb.Fatal("rejected manifest returned non-nil *Manifest")
+		}
+	case *VerifiedCatalog:
+		if v != nil {
+			tb.Fatal("rejected catalog returned non-nil *VerifiedCatalog")
 		}
 	}
 }

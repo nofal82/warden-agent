@@ -57,6 +57,41 @@ func goldenManifestBody() *wardenv1.ManifestBody {
 	}
 }
 
+// goldenCatalogBody uses every CatalogEntry field, an absent and a present
+// max_act_steps_per_hour, and packed enum lists.
+func goldenCatalogBody() *wardenv1.CatalogBody {
+	return &wardenv1.CatalogBody{
+		FormatVersion: 1,
+		Sequence:      9,
+		PublishedAt:   fakeNow,
+		Entries: []*wardenv1.CatalogEntry{
+			{
+				PlaybookId: "disk-cleanup", Version: "1.4.0", Digest: bytes.Repeat([]byte{0x66}, 32),
+				Steps: []*wardenv1.CatalogStep{
+					{StepId: "check", AllowedPrimitives: []wardenv1.Primitive{1, 2}, RollbackKind: wardenv1.RollbackKind_ROLLBACK_KIND_NOT_APPLICABLE},
+					{StepId: "clean", AllowedPrimitives: []wardenv1.Primitive{17, 18, 19}, RollbackKind: wardenv1.RollbackKind_ROLLBACK_KIND_HOUSEKEEPING},
+				},
+				MaxRisk: wardenv1.Risk_RISK_MEDIUM, AutonomyCeiling: wardenv1.AutonomyLevel_AUTONOMY_LEVEL_L2,
+				MaxActStepsPerHour: proto.Uint32(6),
+			},
+			{
+				PlaybookId: "tls-cert-expiring", Version: "2.0.0-rc.1", Digest: bytes.Repeat([]byte{0x77}, 32),
+				Steps: []*wardenv1.CatalogStep{
+					{StepId: "inspect", AllowedPrimitives: []wardenv1.Primitive{5}, RollbackKind: wardenv1.RollbackKind_ROLLBACK_KIND_NOT_APPLICABLE},
+					{StepId: "reload", AllowedPrimitives: []wardenv1.Primitive{13}, RollbackKind: wardenv1.RollbackKind_ROLLBACK_KIND_NONE_NEEDED},
+				},
+				MaxRisk: wardenv1.Risk_RISK_LOW, AutonomyCeiling: wardenv1.AutonomyLevel_AUTONOMY_LEVEL_L1,
+				UnitCategories: []wardenv1.UnitCategory{wardenv1.UnitCategory_UNIT_CATEGORY_WEB, wardenv1.UnitCategory_UNIT_CATEGORY_ADMIN_LISTED},
+				RenewalUnits:   []string{"certbot-renew.service"},
+			},
+		},
+	}
+}
+
+// goldenCatalogMessageSHA256 is also the R7 hash of the golden catalog:
+// both are SHA-256(DOMAIN || 0x00 || body).
+const goldenCatalogMessageSHA256 = "eb32180044d9ed5d3e4d0adc1f60a63df5bf6c2a8d14752278deac30daba7355"
+
 const goldenKSMessageSHA256 = "776e69be2e8fb1761a590386c6044d51e687abd10da20ecb3881f66b383e5c20"
 
 const goldenManifestMessageSHA256 = "0577e865d155db67bbd7fa2f62f6715fd276a9dc2cf79e29b489828acc97a1bc"
@@ -106,5 +141,36 @@ func TestGoldenManifest(t *testing.T) {
 	}
 	if !proto.Equal(m.Body, goldenManifestBody()) {
 		t.Errorf("Body = %v, want the golden body", m.Body)
+	}
+}
+
+// TestGoldenCatalog (AC1, R7): the catalog's signed message is fixed, and
+// VerifiedCatalog.Hash is its SHA-256. ECDSA signatures are randomised, so
+// the signature is made at test time and not committed.
+func TestGoldenCatalog(t *testing.T) {
+	body := marshalDet(t, goldenCatalogBody())
+	if !bytes.Equal(body, marshalDet(t, goldenCatalogBody())) {
+		t.Fatal("marshalling the golden body twice gave different bytes (AC2)")
+	}
+	msg := message(litDomainCatalog, body)
+	if got := sha256Hex(msg); got != goldenCatalogMessageSHA256 {
+		t.Fatalf("catalog signed message changed: SHA-256 %s, want %s\nmessage %x", got, goldenCatalogMessageSHA256, msg)
+	}
+	if DomainCatalog+"\x00" != litDomainCatalog {
+		t.Errorf("DomainCatalog = %q, want %q", DomainCatalog, "warden/v1/playbook-catalog")
+	}
+	fx := newFixture(t)
+	c, err := VerifyCatalog(fx.catalogRaw(t, body), fx.keyset(t, nil))
+	if err != nil {
+		t.Fatalf("golden catalog refused: %v", err)
+	}
+	if got := hex.EncodeToString(c.Hash[:]); got != goldenCatalogMessageSHA256 {
+		t.Errorf("Hash = %s, want %s (R7)", got, goldenCatalogMessageSHA256)
+	}
+	if c.Sequence() != 9 {
+		t.Errorf("Sequence = %d, want 9", c.Sequence())
+	}
+	if !proto.Equal(c.Body, goldenCatalogBody()) {
+		t.Errorf("Body = %v, want the golden body", c.Body)
 	}
 }
