@@ -480,6 +480,10 @@ func catalogAttacks() []catalogAttack {
 		bodyRow("renewal_unit_dot_dot", func(b *wardenv1.CatalogBody) {
 			b.Entries[2].RenewalUnits = []string{"a..b.service"}
 		}),
+		// Concrete unit names only; a template is refused (Nofal, 2026-11-30, #86).
+		bodyRow("renewal_unit_template", func(b *wardenv1.CatalogBody) {
+			b.Entries[2].RenewalUnits = []string{"certbot@.service"}
+		}),
 		// R24 and allowed_primitives (§4.5 CatalogStep, AC8).
 		bodyRow("step_mixes_read_p3_and_act_p11", func(b *wardenv1.CatalogBody) { b.Entries[1].Steps[0] = step("restart", rkNone, 3, 11) }),
 		bodyRow("none_needed_allows_p16_process_signal", func(b *wardenv1.CatalogBody) { b.Entries[0].Steps[1] = step("clean", rkNone, 16) }),
