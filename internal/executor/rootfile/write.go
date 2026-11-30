@@ -34,7 +34,11 @@ func (p Policy) WriteFile(path string, b []byte, mode fs.FileMode) error {
 		return fmt.Errorf("create %s: %w", tmp, err)
 	}
 	f := os.NewFile(uintptr(fd), tmp)
-	if _, err = f.Write(b); err == nil {
+	// The exact mode, whatever the process umask (the unit sets 0077).
+	if err = unix.Fchmod(fd, uint32(mode)); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -71,9 +75,9 @@ func (p Policy) Lock(path string) (*os.File, error) {
 	}
 	f := os.NewFile(uintptr(fd), path)
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != p.uid || st.Mode&0o7777 != 0o600 {
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != p.uid || st.Mode&0o7777 != 0o600 || st.Nlink != 1 {
 		closeQuietly(f)
-		return nil, unsafef("%s is not a root-owned 0600 regular file", path)
+		return nil, unsafef("%s is not a root-owned 0600 regular file with one link", path)
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		closeQuietly(f)

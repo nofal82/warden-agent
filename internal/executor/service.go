@@ -57,9 +57,11 @@ func (s *Service) Reload() {
 	s.snap.Store(s.load())
 }
 
-// LockPending is true while the recovery tool holds the R34a lock.
+// LockPending is true while the R34a lock is held elsewhere or its file is
+// missing (a re-run installer creates it), so the 5 s retry applies.
 func (s *Service) LockPending() bool {
-	return s.snap.Load().state == wardenv1.TrustState_TRUST_STATE_RECOVERY_IN_PROGRESS
+	st := s.snap.Load().state
+	return st == wardenv1.TrustState_TRUST_STATE_RECOVERY_IN_PROGRESS || st == wardenv1.TrustState_TRUST_STATE_LOCK_FILE_MISSING
 }
 
 // Close releases the R34a lock.
