@@ -257,6 +257,9 @@ var sizeLimitedMessages = map[protoreflect.FullName]bool{
 	"warden.v1.CatalogBody":             true,
 	"warden.v1.ManifestBody":            true,
 	"warden.v1.ReleaseBody":             true,
+	// warden.v1 trust-state file (V5, action-envelope §4.4a, issue #87):
+	// MAX_TRUST_STATE_BYTES 16,384.
+	"warden.v1.TrustStateFile": true,
 }
 
 // requiredFields is the exact list of §4.10.1 for option 50012.

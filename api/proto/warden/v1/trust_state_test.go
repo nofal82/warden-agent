@@ -87,8 +87,8 @@ func wRecord(seqState, seq, hashState uint64, hash []byte) []byte {
 
 // wEntry is a FrozenPlaybook or an UnfrozenPlaybook (both are
 // { 1 playbook_id, 2 time }).
-func wEntry(id string, at int64) []byte {
-	return cat(wBytes(1, []byte(id)), wVarint(2, uint64(at)))
+func wEntry(id string, at uint64) []byte {
+	return cat(wBytes(1, []byte(id)), wVarint(2, at))
 }
 
 // Records of the installer's file (§4.4a): keyset and catalog RECORDED +
@@ -268,8 +268,8 @@ func TestTrustStateFileScannerRefuses(t *testing.T) {
 		{"group in TrustRecord", cat(wVarint(1, 1), wBytes(2, protowire.AppendTag(nil, 1, protowire.StartGroupType))),
 			wirescan.ErrGroup},
 		{"non-minimal format_version varint", cat([]byte{0x08, 0x81, 0x00}, inst[2:]), wirescan.ErrNonCanonical},
-		{"non-minimal length prefix of keyset", cat(wVarint(1, 1), []byte{0x12, byte(len(wKeyset)) | 0x80, 0x00},
-			wKeyset), wirescan.ErrNonCanonical},
+		{"non-minimal length prefix of keyset", cat(wVarint(1, 1), []byte{0x12}, nonMinimalLen(wKeyset)),
+			wirescan.ErrNonCanonical},
 		{"format_version 2^32+1 in a uint32", cat(wVarint(1, 1<<32+1), inst[2:]), wirescan.ErrNonCanonical},
 		{"explicit recovery_time 0", cat(headWire(), wVarint(5, recoveryNone), wVarint(7, 0), wVarint(8, floorNone)),
 			wirescan.ErrNonCanonical},
@@ -361,4 +361,11 @@ func FuzzTrustStateFileDecode(f *testing.F) {
 			t.Fatal("re-decoded file differs")
 		}
 	})
+}
+
+// nonMinimalLen is b with its one-byte length prefix re-encoded in two
+// bytes (0x80|n, 0x00), a non-canonical varint. b is under 128 bytes.
+func nonMinimalLen(b []byte) []byte {
+	lp := protowire.AppendBytes(nil, b)
+	return append([]byte{lp[0] | 0x80, 0x00}, lp[1:]...)
 }
