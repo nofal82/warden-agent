@@ -260,6 +260,9 @@ var sizeLimitedMessages = map[protoreflect.FullName]bool{
 	// warden.v1 trust-state file (V5, action-envelope §4.4a, issue #87):
 	// MAX_TRUST_STATE_BYTES 16,384.
 	"warden.v1.TrustStateFile": true,
+	// IPC reply wrappers (V5, executor-ipc §4.5, issue #76): MAX_REPLY_BYTES.
+	"warden.v1.StatusReply":       true,
+	"warden.v1.TrustInstallReply": true,
 }
 
 // requiredFields is the exact list of §4.10.1 for option 50012.

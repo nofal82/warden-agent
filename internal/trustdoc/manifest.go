@@ -78,7 +78,12 @@ type Manifest struct {
 func VerifyManifest(raw []byte, cfg ManifestConfig) (*Manifest, error) {
 	m, reason := verifyManifest(raw, cfg)
 	if reason != "" {
-		return nil, reject(CodeManifestInvalid, reason)
+		r := reject(CodeManifestInvalid, reason)
+		if m != nil {
+			seq := m.Body.GetSequence()
+			r.DocumentSequence = &seq
+		}
+		return nil, r
 	}
 	return m, nil
 }
@@ -102,7 +107,7 @@ func verifyManifest(raw []byte, cfg ManifestConfig) (*Manifest, string) {
 		return nil, reason
 	}
 	if reason := checkManifestBody(body, cfg, now); reason != "" {
-		return nil, reason
+		return &Manifest{Body: body}, reason // decoded: the caller reports its sequence
 	}
 	return &Manifest{Body: body, KeyID: sha256.Sum256(key.PublicKey), Hash: hash}, ""
 }

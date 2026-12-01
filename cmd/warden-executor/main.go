@@ -7,12 +7,12 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/nofal82/warden-agent/internal/executor"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
@@ -50,10 +50,13 @@ func run(ctx context.Context, args []string, p rootfile.Policy, paths executor.P
 		return 1
 	}
 	slog.Info("executor started", "execute_allowed", st.ExecuteAllowed(), "agent_socket_allowed", st.AgentSocketAllowed())
+	svc := executor.NewService(p, paths, st, time.Now)
+	defer svc.Close()
+	go reloads(ctx, svc)
 	srv := listen(p, paths.SocketDir, st)
 	if srv == nil {
 		<-ctx.Done() // nothing to serve: stay up and change nothing until stopped
-	} else if err := srv.Serve(ctx, pending{st}); err != nil {
+	} else if err := srv.Serve(ctx, svc); err != nil {
 		slog.Error("ipc server stopped", "err", err)
 	}
 	slog.Info("stop signal received; exiting")
@@ -87,17 +90,24 @@ func listen(p rootfile.Policy, dirPath string, st *executor.State) *ipcserver.Se
 	return srv
 }
 
-// errNotYet: STATUS and INSTALL_* replies arrive in #76, EXECUTE in #77.
-var errNotYet = errors.New("reply not implemented yet")
-
-// pending is the Handler until #76 and #77: every request that reaches it
-// is closed with no reply, so nothing unsigned is ever answered and no
-// primitive runs (executor-ipc R43).
-type pending struct{ st *executor.State }
-
-func (h pending) ResultKeyAvailable() bool     { return h.st.ExecuteAllowed() }
-func (pending) AcquireExecute() (func(), bool) { return func() {}, true }
-func (pending) Early(ipcserver.Peer, ipcserver.Type, ipcserver.Early) ([]byte, error) {
-	return nil, errNotYet
+// reloads re-reads the trust files on SIGHUP (action-envelope R10) and
+// retries a held R34a lock every 5 s (agent-packaging §4.3).
+func reloads(ctx context.Context, svc *executor.Service) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			svc.Reload()
+		case <-tick.C:
+			if svc.LockPending() {
+				svc.Reload()
+			}
+		}
+	}
 }
-func (pending) Dispatch(context.Context, ipcserver.Request) ([]byte, error) { return nil, errNotYet }

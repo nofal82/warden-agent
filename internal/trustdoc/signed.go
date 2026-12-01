@@ -53,6 +53,10 @@ const (
 type Rejection struct {
 	Code   Code
 	Reason string
+	// DocumentSequence is the document's sequence when its signature
+	// verified and its body decoded but a later check refused it, so the
+	// executor can report it signed (executor-ipc R34); nil otherwise.
+	DocumentSequence *uint64
 }
 
 func (r *Rejection) Error() string { return string(r.Code) + ": " + r.Reason }

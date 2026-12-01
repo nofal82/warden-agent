@@ -30,8 +30,8 @@ type Handler interface {
 	// AcquireExecute takes the single execution slot (R26).
 	AcquireExecute() (release func(), ok bool)
 	// Early builds the signed reply for a request refused before its
-	// payload is read (R10, R12).
-	Early(peer Peer, t Type, why Early) ([]byte, error)
+	// payload is read (R12); length is the header length.
+	Early(peer Peer, t Type, why Early, length uint32) ([]byte, error)
 	// Dispatch builds the reply payload for a request (R9).
 	Dispatch(ctx context.Context, r Request) ([]byte, error)
 }
@@ -197,7 +197,7 @@ func (s *Server) serveConn(ctx context.Context, so *socket, h Handler, c *net.Un
 	if early, done := s.checkTypeAndLength(so, hd, refuse); done {
 		return
 	} else if early != 0 {
-		s.reply(c, cred, hd, func() ([]byte, error) { return h.Early(so.spec.peer, hd.typ, early) })
+		s.reply(c, cred, hd, func() ([]byte, error) { return h.Early(so.spec.peer, hd.typ, early, hd.length) })
 		return
 	}
 	payload := make([]byte, hd.length) // allocated only after every length check (§7)
@@ -230,9 +230,6 @@ func (s *Server) checkTypeAndLength(so *socket, hd header, refuse func(wardenv1.
 	r := rules[hd.typ]
 	allowed := (so.spec.peer == PeerAgent && r.agent) || (so.spec.peer == PeerRoot && r.root)
 	if !allowed {
-		if so.spec.peer == PeerAgent && hd.typ == TypeInstallKeysetWithMinimum {
-			return EarlyAgentKeysetWithMinimum, false
-		}
 		refuse(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_PEER_NOT_ALLOWED, "PEER_NOT_ALLOWED")
 		return 0, true
 	}

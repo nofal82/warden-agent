@@ -37,9 +37,21 @@ func unsafef(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrUnsafe}, args...)...)
 }
 
-// ReadFile reads a file whose permission bits are exactly mode and whose
-// size lies in [minSize, maxSize]. Its directory must have mode 0700.
+// ReadFile reads a file with one link whose permission bits are exactly
+// mode and whose size lies in [minSize, maxSize]. Its directory must have
+// mode 0700. A missing file is fs.ErrNotExist.
 func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) ([]byte, error) {
+	return p.readFile(path, mode, minSize, maxSize, true)
+}
+
+// ReadPublicFile is ReadFile for a root file in a directory that others may
+// read (/etc/warden-agent/, agent-packaging §4.3): the walk still refuses a
+// group- or other-writable directory.
+func (p Policy) ReadPublicFile(path string, mode fs.FileMode, minSize, maxSize int64) ([]byte, error) {
+	return p.readFile(path, mode, minSize, maxSize, false)
+}
+
+func (p Policy) readFile(path string, mode fs.FileMode, minSize, maxSize int64, dir0700 bool) ([]byte, error) {
 	if minSize < 0 || maxSize < minSize {
 		return nil, unsafef("size bounds [%d, %d] are invalid", minSize, maxSize)
 	}
@@ -49,7 +61,7 @@ func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) 
 	} else if rel == "." {
 		return nil, unsafef("path %q is the top directory itself", path)
 	}
-	dir, err := p.walk(filepath.Dir(path), true)
+	dir, err := p.walk(filepath.Dir(path), dir0700)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +72,9 @@ func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) 
 	// directory was checked to be root-owned and 0700; a device swapped in
 	// by root could still be opened once (accepted, security review #74).
 	var pre unix.Stat_t
-	if err := unix.Fstatat(int(dir.Fd()), filepath.Base(path), &pre, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := unix.Fstatat(int(dir.Fd()), filepath.Base(path), &pre, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+		return nil, fmt.Errorf("%s: %w", path, fs.ErrNotExist)
+	} else if err != nil {
 		return nil, unsafef("stat %s: %v", path, err)
 	}
 	if pre.Mode&unix.S_IFMT != unix.S_IFREG {
@@ -79,8 +93,8 @@ func (p Policy) ReadFile(path string, mode fs.FileMode, minSize, maxSize int64) 
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, unsafef("%s is not a regular file", path)
 	}
-	if st.Uid != p.uid {
-		return nil, unsafef("%s owned by uid %d", path, st.Uid)
+	if st.Uid != p.uid || st.Nlink != 1 {
+		return nil, unsafef("%s owned by uid %d with %d links", path, st.Uid, st.Nlink)
 	}
 	if fs.FileMode(st.Mode&0o7777) != mode {
 		return nil, unsafef("%s has mode %#o, want %#o", path, st.Mode&0o7777, mode)

@@ -24,6 +24,15 @@ func TestDefaultPaths(t *testing.T) {
 		Conf:      "/etc/warden-executor/executor.conf",
 		Seed:      "/etc/warden-executor/result-key.seed",
 		SocketDir: "/run/warden-executor",
+		// Trust-state and document files (#76, agent-packaging §4.3).
+		ServerID:       "/etc/warden-executor/server-id",
+		RootKey:        "/etc/warden-executor/root-key.pub",
+		Keyset:         "/etc/warden-executor/envelope-keys/keyset",
+		Catalog:        "/etc/warden-executor/catalog",
+		Manifest:       "/etc/warden-executor/manifest",
+		TrustState:     "/var/lib/warden-executor/trust-state",
+		TrustLock:      "/var/lib/warden-executor/trust-state.lock",
+		ControlPlaneCA: "/etc/warden-agent/controlplane-ca.pem",
 	}
 	if DefaultPaths() != want {
 		t.Fatalf("DefaultPaths %+v, want %+v", DefaultPaths(), want)
