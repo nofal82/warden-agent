@@ -37,14 +37,13 @@ func (s *Service) status(peer ipcserver.Peer, challenge []byte) *wardenv1.Execut
 		}
 		b.Frozen = f.GetFrozen() // the snapshot is never modified, so sharing is safe
 	}
+	if v := s.stats.Load(); v != nil && v.ok {
+		b.StoreRecords, b.StoreUnreadableRecords, b.HighestEnvelopeCounter = uint32(v.records), uint32(v.unread), v.counter // #nosec G115 -- ≤ MAX_RECORDS
+	}
 	b.Conditions = s.conditions(t)
 	b.Healthy = s.healthy(t)
 	return b
 }
-
-// storeAvailable is false until the executor store exists (#77, action-
-// envelope §4.4): no store field is reported and STORE_UNAVAILABLE holds.
-const storeAvailable = false
 
 // conditions are the §4.9 health conditions, sorted and distinct.
 func (s *Service) conditions(t *trust) []cond {
@@ -63,7 +62,11 @@ func (s *Service) conditions(t *trust) []cond {
 		add(t.keyset == nil || t.catalog == nil || manifestMismatch, wardenv1.HealthCondition_HEALTH_CONDITION_DOCUMENT_HASH_MISMATCH)
 		add(f.GetRecoveryState() == wardenv1.RecoveryState_RECOVERY_STATE_PENDING, wardenv1.HealthCondition_HEALTH_CONDITION_RECOVERY_PENDING)
 	}
-	add(!storeAvailable, wardenv1.HealthCondition_HEALTH_CONDITION_STORE_UNAVAILABLE)
+	v := s.stats.Load()
+	ok := v != nil && v.ok
+	add(!ok, wardenv1.HealthCondition_HEALTH_CONDITION_STORE_UNAVAILABLE)
+	add(ok && v.records >= maxRecords, wardenv1.HealthCondition_HEALTH_CONDITION_STORE_FULL)
+	add(ok && v.unread > 0, wardenv1.HealthCondition_HEALTH_CONDITION_STORE_UNREADABLE_RECORDS)
 	add(!t.caOK, wardenv1.HealthCondition_HEALTH_CONDITION_CONTROLPLANE_CA_FILE_UNREADABLE)
 	// No database-conditions file exists in M2, so no instance is ever
 	// shown as clean (R24).
@@ -72,8 +75,10 @@ func (s *Service) conditions(t *trust) []cond {
 	return slices.Compact(out)
 }
 
+func (s *Service) storeOK() bool { v := s.stats.Load(); return v != nil && v.ok }
+
 // healthy is R25 exactly: the set that `confirm` reads.
 func (s *Service) healthy(t *trust) bool {
 	return t.state == wardenv1.TrustState_TRUST_STATE_AVAILABLE && s.serverID != "" &&
-		t.keyset != nil && t.catalog != nil && storeAvailable && s.st.Key != nil && t.caOK
+		t.keyset != nil && t.catalog != nil && s.storeOK() && s.st.Key != nil && t.caOK
 }

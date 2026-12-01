@@ -3,6 +3,7 @@ package envelope
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -106,36 +107,48 @@ func (v *Verifier) Verify(raw []byte) (*Verified, error) {
 		len(outer.GetBody()) == 0 {
 		return nil, reject(CodeMalformed, checkOuter)
 	}
+	// From here on a rejection carries the body hash, and after check 5 the
+	// action_id (executor-ipc R32); neither is in its Error text.
+	sum := sha256.Sum256(outer.GetBody())
+	var body *wardenv1.EnvelopeBody
+	fail := func(code Code, check int) (*Verified, error) {
+		r := reject(code, check)
+		r.BodySHA256 = sum[:]
+		if check > checkBody {
+			r.ActionID = body.GetActionId()
+		}
+		return nil, r
+	}
 
 	now := v.now().Unix()
 	keyID := KeyID(outer.GetKeyId())
 	key, ok := v.keys.lookup(keyID)
 	if !ok || !key.validAt(now) {
-		return nil, reject(CodeUnknownKey, checkKey)
+		return fail(CodeUnknownKey, checkKey)
 	}
 
 	// One private copy is both verified and decoded, so a caller that
 	// reuses raw cannot make the decoded bytes differ from the signed ones.
 	signed := bytes.Clone(outer.GetBody())
 	if !verifySignature(key.PublicKey, signed, outer.GetSignature()) {
-		return nil, reject(CodeBadSignature, checkSignature)
+		return fail(CodeBadSignature, checkSignature)
 	}
 
 	bodyDecodes.Add(1)
-	body := new(wardenv1.EnvelopeBody)
+	body = new(wardenv1.EnvelopeBody)
 	if wirescan.Unmarshal(signed, body) != nil || !bodyWithinLimits(body) {
-		return nil, reject(CodeBodyInvalid, checkBody)
+		return fail(CodeBodyInvalid, checkBody)
 	}
 	if body.GetFormatVersion() != FormatVersion {
-		return nil, reject(CodeUnsupportedFormatVersion, checkFormatVersion)
+		return fail(CodeUnsupportedFormatVersion, checkFormatVersion)
 	}
 	if rej := checkTimes(key, body.GetCreatedAt(), body.GetExpiresAt(), now); rej != nil {
-		return nil, rej
+		return fail(rej.Code, rej.Check)
 	}
 	if body.GetTargetServerId() != v.serverID {
-		return nil, reject(CodeWrongHost, checkHost)
+		return fail(CodeWrongHost, checkHost)
 	}
-	return &Verified{Body: body, KeyID: keyID}, nil
+	return &Verified{Body: body, KeyID: keyID, BodySHA256: sum}, nil
 }
 
 // verifySignature checks the canonical-S rule (R4a) itself before calling

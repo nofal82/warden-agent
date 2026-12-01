@@ -215,7 +215,7 @@ func (ef *execFix) runs() int32 {
 
 func (ef *execFix) next() (string, string, uint64) {
 	ef.seq++
-	return fmt.Sprintf("01920f3e-7c4a-7b2d-8e5f-%012x", ef.seq), fmt.Sprintf("wf-%04d:step:1", ef.seq), uint64(ef.seq)
+	return fmt.Sprintf("01920f3e-7c4a-7b2d-8e5f-%012x", ef.seq), fmt.Sprintf("wf-%04d:step:1", ef.seq), uint64(ef.seq) // #nosec G115 -- small positive test counter
 }
 
 func (ef *execFix) body(pb, version string, digest []byte, step string, req *wardenv1.TypedRequest, lvl wardenv1.AutonomyLevel) *wardenv1.EnvelopeBody {

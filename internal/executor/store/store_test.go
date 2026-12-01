@@ -68,7 +68,7 @@ func write(t *testing.T, p string, b []byte, mode fs.FileMode) {
 func newLayout(t *testing.T) *layout {
 	t.Helper()
 	top := t.TempDir()
-	if err := os.Chmod(top, 0o700); err != nil {
+	if err := os.Chmod(top, 0o700); err != nil { // #nosec G302 -- a test directory, not a store file
 		t.Fatal(err)
 	}
 	mkdir(t, filepath.Join(top, "var"), 0o755)
@@ -164,7 +164,7 @@ func notRoot(t *testing.T) {
 
 // restoreMode puts a directory back so t.TempDir can clean up.
 func restoreMode(t *testing.T, p string) {
-	t.Cleanup(func() { _ = os.Chmod(p, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(p, 0o700) }) // #nosec G302 -- restores the test directory
 }
 
 func aid(n int) string  { return fmt.Sprintf("01920f3e-7c4a-7b2d-8e5f-%012x", n) }
@@ -489,7 +489,7 @@ func TestLookups(t *testing.T) {
 			{"missing", func(l *layout) { _ = os.Remove(l.wm) }},
 			{"corrupt", func(l *layout) { write(l.t, l.wm, []byte{0x08, 0x01}, 0o600) }},
 			{"empty", func(l *layout) { write(l.t, l.wm, nil, 0o600) }},
-			{"mode 0644", func(l *layout) { _ = os.Chmod(l.wm, 0o644) }},
+			{"mode 0644", func(l *layout) { _ = os.Chmod(l.wm, 0o644) }}, // #nosec G302 -- a wrong mode on purpose
 			{"oversize", func(l *layout) { write(l.t, l.wm, padTo(l.t, det(l.t, initialWM()), 65), 0o600) }},
 			{"hard link", func(l *layout) { _ = os.Link(l.wm, filepath.Join(l.top, "wm2")) }},
 			{"directory", func(l *layout) { _ = os.Remove(l.wm); mkdir(l.t, l.wm, 0o700) }},
@@ -671,7 +671,7 @@ func TestRecord(t *testing.T) {
 		notRoot(t)
 		l := newLayout(t)
 		s := l.open()
-		if err := os.Chmod(l.byKey, 0o500); err != nil {
+		if err := os.Chmod(l.byKey, 0o500); err != nil { // #nosec G302 -- test makes a directory unwritable or restores it
 			t.Fatal(err)
 		}
 		restoreMode(t, l.byKey)
@@ -693,7 +693,7 @@ func TestRecord(t *testing.T) {
 		notRoot(t)
 		l := newLayout(t)
 		s := l.open()
-		if err := os.Chmod(l.env, 0o500); err != nil {
+		if err := os.Chmod(l.env, 0o500); err != nil { // #nosec G302 -- test makes a directory unwritable or restores it
 			t.Fatal(err)
 		}
 		restoreMode(t, l.env)
@@ -873,7 +873,7 @@ func TestFinish(t *testing.T) {
 	t.Run("failure between the two rewrites", func(t *testing.T) {
 		notRoot(t)
 		l, s, _, _ := setup(t)
-		if err := os.Chmod(l.byKey, 0o500); err != nil {
+		if err := os.Chmod(l.byKey, 0o500); err != nil { // #nosec G302 -- test makes a directory unwritable or restores it
 			t.Fatal(err)
 		}
 		restoreMode(t, l.byKey)
@@ -986,7 +986,7 @@ func TestHistory(t *testing.T) {
 	} {
 		a, k := recs(r.n, r.pb, fakeNow+300, r.at)
 		a.PrimitiveClass = r.cls
-		mustRecord(t, s, r.n, a, k, advancedWM(fakeNow, uint64(r.n)))
+		mustRecord(t, s, r.n, a, k, advancedWM(fakeNow, uint64(r.n))) // #nosec G115 -- small positive test index
 		if r.finished != 0 {
 			ps := psSucceeded
 			if r.finished == stFailed {

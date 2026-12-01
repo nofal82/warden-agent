@@ -1,4 +1,4 @@
-//go:build wardentest && storeseams
+//go:build wardentest
 
 package store
 

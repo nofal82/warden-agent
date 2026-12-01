@@ -26,5 +26,10 @@ type Set map[wardenv1.Primitive]Primitive
 // equal the TypedRequest oneof field numbers. It is UNSPECIFIED when no
 // member is set.
 func Of(r *wardenv1.TypedRequest) wardenv1.Primitive {
-	return wardenv1.Primitive_PRIMITIVE_UNSPECIFIED // skeleton
+	m := r.ProtoReflect()
+	fd := m.WhichOneof(m.Descriptor().Oneofs().ByName("request"))
+	if fd == nil {
+		return wardenv1.Primitive_PRIMITIVE_UNSPECIFIED
+	}
+	return wardenv1.Primitive(fd.Number())
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -118,23 +119,43 @@ func (s *Service) unfreeze(ts *wardenv1.TrustStateFile, body *wardenv1.ManifestB
 // each atomically, so a crash between them leaves a hash mismatch, which
 // R34a treats as not installed. A failure fails closed until a reload.
 func (s *Service) commit(t *trust, next *wardenv1.TrustStateFile, raw []byte) bool {
-	var err error
-	if next != nil {
-		var b []byte
-		if b, err = MarshalTrustState(next); err == nil {
-			err = s.p.WriteFile(s.paths.TrustState, b, 0o600)
-		}
+	if next != nil && !s.writeTrust(t, next) {
+		return false
 	}
-	if err == nil {
-		err = s.p.WriteFile(s.paths.Manifest, raw, 0o600)
-	}
-	if err != nil {
-		slog.Error("trust-state write failed; failing closed until reload", "err", err)
-		s.snap.Store(&trust{state: wardenv1.TrustState_TRUST_STATE_NEEDS_REPAIR, rootFP: t.rootFP, caHashes: t.caHashes, caOK: t.caOK})
+	if err := s.p.WriteFile(s.paths.Manifest, raw, 0o600); err != nil {
+		s.failClosed(t, err)
 		return false
 	}
 	s.snap.Store(s.load())
 	return true
+}
+
+// writeTrust writes the trust state atomically. A refused or failed write
+// fails closed until a reload. A refusal for size (a 65th frozen or
+// unfrozen entry, or over MAX_TRUST_STATE_BYTES; OQ30) is also a WARN that
+// names the whole unfrozen list, so root can see what to repair.
+func (s *Service) writeTrust(t *trust, next *wardenv1.TrustStateFile) bool {
+	b, err := MarshalTrustState(next)
+	if err == nil {
+		err = s.p.WriteFile(s.paths.TrustState, b, 0o600)
+	} else if len(next.GetFrozen()) > maxListEntries || len(next.GetUnfrozen()) > maxListEntries || proto.Size(next) > MaxTrustStateBytes {
+		ids := make([]string, 0, len(next.GetUnfrozen()))
+		for _, u := range next.GetUnfrozen() {
+			ids = append(ids, u.GetPlaybookId())
+		}
+		slog.Warn("trust-state write refused for size; trust state needs repair by root",
+			"frozen", len(next.GetFrozen()), "unfrozen_count", len(ids), "unfrozen", strings.Join(ids, ","))
+	}
+	if err != nil {
+		s.failClosed(t, err)
+		return false
+	}
+	return true
+}
+
+func (s *Service) failClosed(t *trust, err error) {
+	slog.Error("trust-state write failed; failing closed until reload", "err", err)
+	s.snap.Store(&trust{state: wardenv1.TrustState_TRUST_STATE_NEEDS_REPAIR, rootFP: t.rootFP, caHashes: t.caHashes, caOK: t.caOK})
 }
 
 // trustBody builds the §4.6.2 body; raw nil means the document was not read.

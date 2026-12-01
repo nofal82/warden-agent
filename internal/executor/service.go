@@ -22,8 +22,8 @@ import (
 // §4.7 field 5). Release stamping arrives with signed releases.
 const BinaryVersion = "0.0.0-m2"
 
-// errNotYet: EXECUTE is served from #77; until then no reply is written.
-var errNotYet = errors.New("request not served yet")
+// errNotYet: a request this executor does not answer; no reply is written.
+var errNotYet = errors.New("request not served")
 
 // Service answers the requests ipcserver hands it (executor-ipc R9).
 type Service struct {
@@ -35,10 +35,12 @@ type Service struct {
 	serverID string
 	prims    primitives.Set
 
-	mu   sync.Mutex // R20: installs and reloads, one at a time
-	lock *os.File   // the R34a lock while held
-	snap atomic.Pointer[trust]
-	db   *store.Store // open while the lock is held (action-envelope §4.4.4)
+	mu     sync.Mutex // R20: installs and reloads, one at a time
+	lock   *os.File   // the R34a lock while held
+	snap   atomic.Pointer[trust]
+	db     *store.Store // open while the lock is held (action-envelope §4.4.4)
+	pruned int64        // last prune, Unix seconds
+	stats  atomic.Pointer[storeStats]
 
 	slot      atomic.Bool   // the execution slot (R26)
 	resultSeq atomic.Uint64 // R36a, per boot, agent socket only
@@ -60,6 +62,25 @@ func (s *Service) Reload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.snap.Store(s.load())
+	s.publishStore()
+}
+
+// storeStats is what STATUS reports of the store, published under the
+// R20 mutex after every store change so STATUS never waits (R21, R35a).
+type storeStats struct {
+	ok              bool
+	records, unread int
+	counter         uint64
+}
+
+func (s *Service) publishStore() {
+	v := &storeStats{}
+	if s.db != nil {
+		if w, err := s.db.Watermark(); err == nil {
+			v = &storeStats{ok: true, records: s.db.Count(), unread: s.db.Unreadable(), counter: w.GetEnvelopeCounter()}
+		}
+	}
+	s.stats.Store(v)
 }
 
 // LockPending is true while the R34a lock is held elsewhere or its file is
@@ -73,6 +94,10 @@ func (s *Service) LockPending() bool {
 func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db != nil {
+		s.db.Close()
+		s.db = nil
+	}
 	if s.lock != nil {
 		_ = s.lock.Close() // closing releases the flock; nothing was written through it
 		s.lock = nil
@@ -92,6 +117,9 @@ func (s *Service) AcquireExecute() (func(), bool) {
 
 // Early answers an INSTALL_MANIFEST whose length is out of range (R12).
 func (s *Service) Early(peer ipcserver.Peer, t ipcserver.Type, why ipcserver.Early, length uint32) ([]byte, error) {
+	if t == ipcserver.TypeExecute && why != ipcserver.EarlyDocInvalid {
+		return s.earlyExecute(peer, why, length)
+	}
 	if t != ipcserver.TypeInstallManifest || why != ipcserver.EarlyDocInvalid {
 		return nil, errNotYet
 	}
@@ -99,8 +127,10 @@ func (s *Service) Early(peer ipcserver.Peer, t ipcserver.Type, why ipcserver.Ear
 }
 
 // Dispatch builds the reply payload of one request (R9).
-func (s *Service) Dispatch(_ context.Context, r ipcserver.Request) ([]byte, error) {
+func (s *Service) Dispatch(ctx context.Context, r ipcserver.Request) ([]byte, error) {
 	switch r.Type {
+	case ipcserver.TypeExecute:
+		return s.execute(ctx, r.Peer, r.Payload)
 	case ipcserver.TypeStatus:
 		return s.statusReply(s.status(r.Peer, r.Payload))
 	case ipcserver.TypeInstallManifest:
@@ -115,7 +145,6 @@ func (s *Service) Dispatch(_ context.Context, r ipcserver.Request) ([]byte, erro
 // that will be signed on the agent socket (R36a).
 type header struct {
 	serverID string
-	prims    primitives.Set
 	seq      uint64
 	bootID   []byte
 }

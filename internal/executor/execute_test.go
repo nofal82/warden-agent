@@ -451,11 +451,11 @@ func TestExecuteStoreUnavailable(t *testing.T) {
 	}{
 		{"envelopes missing", func(ef *execFix) { _ = os.RemoveAll(ef.paths.Store) }},
 		{"by-key missing", func(ef *execFix) { _ = os.RemoveAll(ef.byKey()) }},
-		{"by-action mode 0755", func(ef *execFix) { _ = os.Chmod(ef.byAction(), 0o755) }},
+		{"by-action mode 0755", func(ef *execFix) { _ = os.Chmod(ef.byAction(), 0o755) }}, // #nosec G302 -- a wrong mode on purpose, or restoring it
 		{"watermark missing", func(ef *execFix) { _ = os.Remove(ef.wmPath()) }},
 		{"watermark corrupt", func(ef *execFix) { writeMode(ef.t, ef.wmPath(), []byte{0x08, 0x01}, 0o600) }},
 		{"watermark empty", func(ef *execFix) { writeMode(ef.t, ef.wmPath(), nil, 0o600) }},
-		{"watermark 0644", func(ef *execFix) { _ = os.Chmod(ef.wmPath(), 0o644) }},
+		{"watermark 0644", func(ef *execFix) { _ = os.Chmod(ef.wmPath(), 0o644) }}, // #nosec G302 -- a wrong mode on purpose, or restoring it
 		{"envelopes is a symlink", func(ef *execFix) {
 			real := filepath.Join(ef.top, "real-envelopes")
 			if err := os.Rename(ef.paths.Store, real); err != nil {
@@ -470,7 +470,7 @@ func TestExecuteStoreUnavailable(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ef := newExecFix(t)
 			c.break_(ef)
-			t.Cleanup(func() { _ = os.Chmod(ef.byAction(), 0o700) })
+			t.Cleanup(func() { _ = os.Chmod(ef.byAction(), 0o700) }) // #nosec G302 -- a wrong mode on purpose, or restoring it
 			s := ef.start(fakeNow-10, nil)
 			wantRejected(t, ef.send(s, ef.srStatus()), rcStoreUnavail)
 			if ef.runs() != 0 {
@@ -496,17 +496,17 @@ func TestExecuteStoreUnavailable(t *testing.T) {
 		}
 		ef := newExecFix(t)
 		s := ef.start(fakeNow-10, nil)
-		if err := os.Chmod(ef.byKey(), 0o500); err != nil {
+		if err := os.Chmod(ef.byKey(), 0o500); err != nil { // #nosec G302 -- a wrong mode on purpose, or restoring it
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(ef.byKey(), 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(ef.byKey(), 0o700) }) // #nosec G302 -- a wrong mode on purpose, or restoring it
 		b := ef.srRestart()
 		wantRejected(t, ef.send(s, b), rcStoreUnavail)
 		if ef.runs() != 0 {
 			t.Fatal("primitive ran although recording failed (R23)")
 		}
 		// The by-action record reached its name and stays: a retry is a replay.
-		_ = os.Chmod(ef.byKey(), 0o700)
+		_ = os.Chmod(ef.byKey(), 0o700) // #nosec G302 -- a wrong mode on purpose, or restoring it
 		wantRejected(t, ef.send(s, b), rcReplayed)
 	})
 }
@@ -631,7 +631,7 @@ func TestExecuteSuccessRecordsAndBinding(t *testing.T) {
 		o1 := ef.send(s, ef.srStatus())
 		o2 := ef.exec(s, []byte{0xff})
 		o3 := ef.send(s, ef.srStatus())
-		if !(o1.body.GetResultSequence() < o2.body.GetResultSequence() && o2.body.GetResultSequence()+1 == o3.body.GetResultSequence()) {
+		if o1.body.GetResultSequence() >= o2.body.GetResultSequence() || o2.body.GetResultSequence()+1 != o3.body.GetResultSequence() {
 			t.Fatalf("sequences %d %d %d", o1.body.GetResultSequence(), o2.body.GetResultSequence(), o3.body.GetResultSequence())
 		}
 	})
