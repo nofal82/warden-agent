@@ -72,9 +72,7 @@ func DecodeActionRecord(b []byte) (*wardenv1.ActionRecord, error) {
 	})
 }
 
-// DecodeKeyRecord applies §4.4.4 to a KeyRecord file's bytes. A
-// ROLLED_BACK key record is refused until OQ39 says what it carries: V1
-// never writes one, and refused means used (R27).
+// DecodeKeyRecord applies §4.4.4 to a KeyRecord file's bytes.
 func DecodeKeyRecord(b []byte) (*wardenv1.KeyRecord, error) {
 	return decodeStrict(b, MaxKeyRecordBytes, new(wardenv1.KeyRecord), func(r *wardenv1.KeyRecord) bool {
 		return r.GetFormatVersion() == 1 && actionIDRE.MatchString(r.GetActionId()) &&
@@ -85,7 +83,8 @@ func DecodeKeyRecord(b []byte) (*wardenv1.KeyRecord, error) {
 
 // ResultFits is the KeyRecord fields 5–7 rule (§4.4.1): no status while
 // STARTED; SUCCEEDED or NO_CHANGE with SUCCEEDED; FAILED or TIMED_OUT with
-// FAILED; an error code only with status FAILED.
+// FAILED; an error code only with status FAILED. ROLLED_BACK, which V1
+// never writes, is read with no status or FAILED (OQ39 proposal).
 func ResultFits(state wardenv1.StoredState, st wardenv1.PrimitiveStatus, code wardenv1.PrimitiveErrorCode) bool {
 	if code != wardenv1.PrimitiveErrorCode_PRIMITIVE_ERROR_CODE_UNSPECIFIED && st != wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_FAILED {
 		return false
@@ -97,6 +96,8 @@ func ResultFits(state wardenv1.StoredState, st wardenv1.PrimitiveStatus, code wa
 		return st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_SUCCEEDED || st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_NO_CHANGE
 	case wardenv1.StoredState_STORED_STATE_FAILED:
 		return st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_FAILED || st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_TIMED_OUT
+	case wardenv1.StoredState_STORED_STATE_ROLLED_BACK:
+		return st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_UNSPECIFIED || st == wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_FAILED
 	}
 	return false
 }

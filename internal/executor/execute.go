@@ -229,7 +229,7 @@ func (s *Service) checkStore(t *trust, vd *verdict, limit uint32) code {
 		return wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_IDEMPOTENCY_KEY_REUSED
 	}
 	id := body.GetPlaybookId()
-	if slices.ContainsFunc(t.file.GetFrozen(), func(f *wardenv1.FrozenPlaybook) bool { return f.GetPlaybookId() == id }) {
+	if frozen(t.file, id) || failedRun(t.file, db, id) {
 		return wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_PLAYBOOK_FROZEN
 	}
 	if vd.class == wardenv1.PrimitiveClass_PRIMITIVE_CLASS_ACT {
@@ -324,24 +324,38 @@ func (s *Service) finish(vd verdict, r *wardenv1.PrimitiveResult) {
 	}
 }
 
-// maybeFreeze is R42: the last three finished act-class records after the
-// playbook's unfrozen_at all failed.
-func (s *Service) maybeFreeze(id string) {
-	t := s.snap.Load()
-	if t.file == nil || slices.ContainsFunc(t.file.GetFrozen(), func(f *wardenv1.FrozenPlaybook) bool { return f.GetPlaybookId() == id }) {
-		return
-	}
+func frozen(f *wardenv1.TrustStateFile, id string) bool {
+	return slices.ContainsFunc(f.GetFrozen(), func(p *wardenv1.FrozenPlaybook) bool { return p.GetPlaybookId() == id })
+}
+
+// failedRun is the R42 condition read from the store: the last three
+// finished act-class records after the playbook's unfrozen_at all failed.
+// Check 26 applies it too, so a freeze whose trust-state write failed (or
+// was refused for size) still rejects after a reload: no freeze is lost
+// (§4.4a OQ30). A record in the same second as unfrozen_at is not counted.
+func failedRun(f *wardenv1.TrustStateFile, db *store.Store, id string) bool {
 	var since int64
-	if i := slices.IndexFunc(t.file.GetUnfrozen(), func(u *wardenv1.UnfrozenPlaybook) bool { return u.GetPlaybookId() == id }); i >= 0 {
-		since = t.file.GetUnfrozen()[i].GetUnfrozenAt()
+	if i := slices.IndexFunc(f.GetUnfrozen(), func(u *wardenv1.UnfrozenPlaybook) bool { return u.GetPlaybookId() == id }); i >= 0 {
+		since = f.GetUnfrozen()[i].GetUnfrozenAt()
 	}
 	var last []wardenv1.StoredState
-	for _, e := range s.db.History(id) {
+	for _, e := range db.History(id) {
 		if e.Class == wardenv1.PrimitiveClass_PRIMITIVE_CLASS_ACT && e.State != wardenv1.StoredState_STORED_STATE_STARTED && e.RecordedAt > since {
 			last = append(last, e.State)
 		}
 	}
-	if len(last) < freezeFailures || slices.Contains(last[len(last)-freezeFailures:], wardenv1.StoredState_STORED_STATE_SUCCEEDED) {
+	return len(last) >= freezeFailures && !slices.Contains(last[len(last)-freezeFailures:], wardenv1.StoredState_STORED_STATE_SUCCEEDED)
+}
+
+// maybeFreeze records an R42 freeze in the trust state (atomic write,
+// frozen_at from the executor clock).
+func (s *Service) maybeFreeze(id string) {
+	t := s.snap.Load()
+	if t.file == nil {
+		slog.Error("trust state unavailable; freeze not written, check 26 still applies it from the store", "playbook_id", id)
+		return
+	}
+	if frozen(t.file, id) || !failedRun(t.file, s.db, id) {
 		return
 	}
 	next := proto.Clone(t.file).(*wardenv1.TrustStateFile)

@@ -38,7 +38,7 @@ func (s *Service) status(peer ipcserver.Peer, challenge []byte) *wardenv1.Execut
 		b.Frozen = f.GetFrozen() // the snapshot is never modified, so sharing is safe
 	}
 	if v := s.stats.Load(); v != nil && v.ok {
-		b.StoreRecords, b.StoreUnreadableRecords, b.HighestEnvelopeCounter = uint32(v.records), uint32(v.unread), v.counter // #nosec G115 -- ≤ MAX_RECORDS
+		b.StoreRecords, b.StoreUnreadableRecords, b.HighestEnvelopeCounter = uint32(v.records), uint32(v.unread), v.counter // #nosec G115 -- file counts of two directories, far below 2^32
 	}
 	b.Conditions = s.conditions(t)
 	b.Healthy = s.healthy(t)

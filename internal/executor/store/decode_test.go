@@ -210,6 +210,12 @@ func invalidMessages() []struct {
 
 		{"key format_version 0", key(func(r *wardenv1.KeyRecord) { r.FormatVersion = 0 })},
 		{"key format_version 2", key(func(r *wardenv1.KeyRecord) { r.FormatVersion = 2 })},
+		{"key rolled back succeeded", key(func(r *wardenv1.KeyRecord) {
+			r.State, r.PrimitiveStatus = wardenv1.StoredState_STORED_STATE_ROLLED_BACK, psSucceeded
+		})},
+		{"key rolled back timed out", key(func(r *wardenv1.KeyRecord) {
+			r.State, r.PrimitiveStatus = wardenv1.StoredState_STORED_STATE_ROLLED_BACK, psTimedOut
+		})},
 		{"key action_id v4", key(func(r *wardenv1.KeyRecord) { r.ActionId = v4 })},
 		{"key action_id uppercase", key(func(r *wardenv1.KeyRecord) { r.ActionId = upper })},
 		{"key action_id 35 chars", key(func(r *wardenv1.KeyRecord) { r.ActionId = actionA[:35] })},
@@ -351,6 +357,12 @@ func validMessages() []struct {
 			r.State, r.PrimitiveStatus, r.PrimitiveErrorCode = stFailed, psFailed, wardenv1.PrimitiveErrorCode_PRIMITIVE_ERROR_CODE_PARTIAL
 		})},
 		{"key timed out", key(func(r *wardenv1.KeyRecord) { r.State, r.PrimitiveStatus = stFailed, psTimedOut })},
+		// OQ39 proposal: V1 never writes ROLLED_BACK, but reads it with no
+		// status or FAILED.
+		{"key rolled back no status", key(func(r *wardenv1.KeyRecord) { r.State = wardenv1.StoredState_STORED_STATE_ROLLED_BACK })},
+		{"key rolled back failed", key(func(r *wardenv1.KeyRecord) {
+			r.State, r.PrimitiveStatus, r.PrimitiveErrorCode = wardenv1.StoredState_STORED_STATE_ROLLED_BACK, psFailed, ecIO
+		})},
 		{"key largest", key(func(r *wardenv1.KeyRecord) {
 			r.ActionId, r.ExpiresAt, r.BodySha256 = "ffffffff-ffff-7fff-bfff-ffffffffffff", maxEnvTime, h(0xff, 32)
 			r.State, r.PrimitiveStatus, r.PrimitiveErrorCode = stFailed, psFailed, wardenv1.PrimitiveErrorCode_PRIMITIVE_ERROR_CODE_HELPER_OUTPUT_INVALID
