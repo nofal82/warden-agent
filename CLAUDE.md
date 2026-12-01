@@ -171,7 +171,7 @@ For these PRs:
   inventory. Numbers, sizes, durations, counts: explicit min and max.
 - Databases (MySQL/MariaDB, PostgreSQL, MongoDB): parameterised or typed
   commands only; never build a query from strings.
-- Keep the executor at about 2,500-3,000 lines including the typed
+- Keep the executor at about 2,500-3,000 lines (M2 ceiling 3,300: decision 0014, Go reviewer ruling 2026-12-01; expires at M2) including the typed
   primitives (the shared strict decoder and warden-dbhelper are counted
   separately). Reviewability is kept by a clear module split and at least
   90% coverage. If a change would grow it a lot, stop and propose a
