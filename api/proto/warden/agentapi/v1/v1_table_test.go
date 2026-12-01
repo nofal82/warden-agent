@@ -429,6 +429,12 @@ var v1Table = msgTable{
 		{1, "signed", "M:SignedDocument", none},
 		{2, "unsigned_body", "bytes", maxB(49152)},
 	}},
+	// executor-ipc §4.5 (issue #77): the signed result, and the typed
+	// result unsigned beside it (R33).
+	"ExecuteReply": {opts: maxMsg(49152), fields: []fieldSpec{
+		{1, "signed_result", "M:SignedDocument", req},
+		{2, "primitive_result", "M:PrimitiveResult", none},
+	}},
 
 	// executor-ipc §4.6.1
 	"ExecutorResultBody": {opts: maxMsg(1024), fields: []fieldSpec{
@@ -751,7 +757,7 @@ var trustDocMessages = map[string]bool{
 // container or the body inside, never the wrapper (R38), so no walk may
 // reach them.
 var ipcTransportMessages = map[string]bool{
-	"IpcRefusal": true, "StatusReply": true, "TrustInstallReply": true,
+	"IpcRefusal": true, "StatusReply": true, "TrustInstallReply": true, "ExecuteReply": true,
 }
 
 // localStateMessages are the warden.v1 messages of action-envelope §4.4a

@@ -1181,6 +1181,63 @@ func (x *TrustInstallReply) GetUnsignedBody() []byte {
 	return nil
 }
 
+// ExecuteReply is the payload of reply type 0x82 (executor-ipc §4.5): the
+// signed ExecutorResultBody, and beside it, unsigned and at agent-trust
+// level, the primitive's typed result when it produced one (R33).
+type ExecuteReply struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	SignedResult *SignedDocument        `protobuf:"bytes,1,opt,name=signed_result,json=signedResult,proto3" json:"signed_result,omitempty"`
+	// Present for EXECUTED with SUCCEEDED or NO_CHANGE, and FAILED only with
+	// PARTIAL; absent otherwise (typed-action-catalog §4.8 field 7).
+	PrimitiveResult *PrimitiveResult `protobuf:"bytes,2,opt,name=primitive_result,json=primitiveResult,proto3" json:"primitive_result,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ExecuteReply) Reset() {
+	*x = ExecuteReply{}
+	mi := &file_warden_v1_executor_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteReply) ProtoMessage() {}
+
+func (x *ExecuteReply) ProtoReflect() protoreflect.Message {
+	mi := &file_warden_v1_executor_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecuteReply.ProtoReflect.Descriptor instead.
+func (*ExecuteReply) Descriptor() ([]byte, []int) {
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ExecuteReply) GetSignedResult() *SignedDocument {
+	if x != nil {
+		return x.SignedResult
+	}
+	return nil
+}
+
+func (x *ExecuteReply) GetPrimitiveResult() *PrimitiveResult {
+	if x != nil {
+		return x.PrimitiveResult
+	}
+	return nil
+}
+
 // ExecutorResultBody is the signed result of an EXECUTE request
 // (executor-ipc §4.6.1). Timestamps are Unix milliseconds on the
 // executor's clock.
@@ -1233,7 +1290,7 @@ type ExecutorResultBody struct {
 
 func (x *ExecutorResultBody) Reset() {
 	*x = ExecutorResultBody{}
-	mi := &file_warden_v1_executor_proto_msgTypes[3]
+	mi := &file_warden_v1_executor_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1245,7 +1302,7 @@ func (x *ExecutorResultBody) String() string {
 func (*ExecutorResultBody) ProtoMessage() {}
 
 func (x *ExecutorResultBody) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[3]
+	mi := &file_warden_v1_executor_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1258,7 +1315,7 @@ func (x *ExecutorResultBody) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutorResultBody.ProtoReflect.Descriptor instead.
 func (*ExecutorResultBody) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{3}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ExecutorResultBody) GetFormatVersion() uint32 {
@@ -1453,7 +1510,7 @@ type TrustInstallResultBody struct {
 
 func (x *TrustInstallResultBody) Reset() {
 	*x = TrustInstallResultBody{}
-	mi := &file_warden_v1_executor_proto_msgTypes[4]
+	mi := &file_warden_v1_executor_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1465,7 +1522,7 @@ func (x *TrustInstallResultBody) String() string {
 func (*TrustInstallResultBody) ProtoMessage() {}
 
 func (x *TrustInstallResultBody) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[4]
+	mi := &file_warden_v1_executor_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1478,7 +1535,7 @@ func (x *TrustInstallResultBody) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustInstallResultBody.ProtoReflect.Descriptor instead.
 func (*TrustInstallResultBody) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{4}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TrustInstallResultBody) GetFormatVersion() uint32 {
@@ -1601,7 +1658,7 @@ type InstalledDocument struct {
 
 func (x *InstalledDocument) Reset() {
 	*x = InstalledDocument{}
-	mi := &file_warden_v1_executor_proto_msgTypes[5]
+	mi := &file_warden_v1_executor_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1613,7 +1670,7 @@ func (x *InstalledDocument) String() string {
 func (*InstalledDocument) ProtoMessage() {}
 
 func (x *InstalledDocument) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[5]
+	mi := &file_warden_v1_executor_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1626,7 +1683,7 @@ func (x *InstalledDocument) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstalledDocument.ProtoReflect.Descriptor instead.
 func (*InstalledDocument) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{5}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InstalledDocument) GetKind() TrustKind {
@@ -1747,7 +1804,7 @@ type ExecutorStatusBody struct {
 
 func (x *ExecutorStatusBody) Reset() {
 	*x = ExecutorStatusBody{}
-	mi := &file_warden_v1_executor_proto_msgTypes[6]
+	mi := &file_warden_v1_executor_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1759,7 +1816,7 @@ func (x *ExecutorStatusBody) String() string {
 func (*ExecutorStatusBody) ProtoMessage() {}
 
 func (x *ExecutorStatusBody) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[6]
+	mi := &file_warden_v1_executor_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1772,7 +1829,7 @@ func (x *ExecutorStatusBody) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutorStatusBody.ProtoReflect.Descriptor instead.
 func (*ExecutorStatusBody) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{6}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ExecutorStatusBody) GetFormatVersion() uint32 {
@@ -2010,7 +2067,7 @@ type FrozenPlaybook struct {
 
 func (x *FrozenPlaybook) Reset() {
 	*x = FrozenPlaybook{}
-	mi := &file_warden_v1_executor_proto_msgTypes[7]
+	mi := &file_warden_v1_executor_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2022,7 +2079,7 @@ func (x *FrozenPlaybook) String() string {
 func (*FrozenPlaybook) ProtoMessage() {}
 
 func (x *FrozenPlaybook) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[7]
+	mi := &file_warden_v1_executor_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2035,7 +2092,7 @@ func (x *FrozenPlaybook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrozenPlaybook.ProtoReflect.Descriptor instead.
 func (*FrozenPlaybook) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{7}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FrozenPlaybook) GetPlaybookId() string {
@@ -2066,7 +2123,7 @@ type FeatureLevel struct {
 
 func (x *FeatureLevel) Reset() {
 	*x = FeatureLevel{}
-	mi := &file_warden_v1_executor_proto_msgTypes[8]
+	mi := &file_warden_v1_executor_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2078,7 +2135,7 @@ func (x *FeatureLevel) String() string {
 func (*FeatureLevel) ProtoMessage() {}
 
 func (x *FeatureLevel) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[8]
+	mi := &file_warden_v1_executor_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2091,7 +2148,7 @@ func (x *FeatureLevel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeatureLevel.ProtoReflect.Descriptor instead.
 func (*FeatureLevel) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{8}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *FeatureLevel) GetCgroupVersion() CgroupVersion {
@@ -2140,7 +2197,7 @@ type DbInstanceHealth struct {
 
 func (x *DbInstanceHealth) Reset() {
 	*x = DbInstanceHealth{}
-	mi := &file_warden_v1_executor_proto_msgTypes[9]
+	mi := &file_warden_v1_executor_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2152,7 +2209,7 @@ func (x *DbInstanceHealth) String() string {
 func (*DbInstanceHealth) ProtoMessage() {}
 
 func (x *DbInstanceHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_warden_v1_executor_proto_msgTypes[9]
+	mi := &file_warden_v1_executor_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2165,7 +2222,7 @@ func (x *DbInstanceHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DbInstanceHealth.ProtoReflect.Descriptor instead.
 func (*DbInstanceHealth) Descriptor() ([]byte, []int) {
-	return file_warden_v1_executor_proto_rawDescGZIP(), []int{9}
+	return file_warden_v1_executor_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *DbInstanceHealth) GetUnitId() string {
@@ -2216,7 +2273,10 @@ const file_warden_v1_executor_proto_rawDesc = "" +
 	"\runsigned_body\x18\x02 \x01(\fB\x06\x90\xb5\x18\x80\xe0\x01R\funsignedBody:\x06\xa8\xbb\x18\x80\x80\x03\"{\n" +
 	"\x11TrustInstallReply\x121\n" +
 	"\x06signed\x18\x01 \x01(\v2\x19.warden.v1.SignedDocumentR\x06signed\x12+\n" +
-	"\runsigned_body\x18\x02 \x01(\fB\x06\x90\xb5\x18\x80\x80\x03R\funsignedBody:\x06\xa8\xbb\x18\x80\x80\x03\"\xa2\v\n" +
+	"\runsigned_body\x18\x02 \x01(\fB\x06\x90\xb5\x18\x80\x80\x03R\funsignedBody:\x06\xa8\xbb\x18\x80\x80\x03\"\xa3\x01\n" +
+	"\fExecuteReply\x12D\n" +
+	"\rsigned_result\x18\x01 \x01(\v2\x19.warden.v1.SignedDocumentB\x04\xe0\xb5\x18\x01R\fsignedResult\x12E\n" +
+	"\x10primitive_result\x18\x02 \x01(\v2\x1a.warden.v1.PrimitiveResultR\x0fprimitiveResult:\x06\xa8\xbb\x18\x80\x80\x03\"\xa2\v\n" +
 	"\x12ExecutorResultBody\x12/\n" +
 	"\x0eformat_version\x18\x01 \x01(\rB\b\xa8\xb5\x18\x01\xb0\xb5\x18\x01R\rformatVersion\x12s\n" +
 	"\tserver_id\x18\x02 \x01(\tBV\x90\xb5\x18$ʵ\x18J^(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$\xe8\xb5\x18\x02R\bserverId\x121\n" +
@@ -2481,7 +2541,7 @@ func file_warden_v1_executor_proto_rawDescGZIP() []byte {
 }
 
 var file_warden_v1_executor_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
-var file_warden_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_warden_v1_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_warden_v1_executor_proto_goTypes = []any{
 	(TrustKind)(0),                 // 0: warden.v1.TrustKind
 	(IpcRefusalCode)(0),            // 1: warden.v1.IpcRefusalCode
@@ -2502,53 +2562,57 @@ var file_warden_v1_executor_proto_goTypes = []any{
 	(*IpcRefusal)(nil),             // 16: warden.v1.IpcRefusal
 	(*StatusReply)(nil),            // 17: warden.v1.StatusReply
 	(*TrustInstallReply)(nil),      // 18: warden.v1.TrustInstallReply
-	(*ExecutorResultBody)(nil),     // 19: warden.v1.ExecutorResultBody
-	(*TrustInstallResultBody)(nil), // 20: warden.v1.TrustInstallResultBody
-	(*InstalledDocument)(nil),      // 21: warden.v1.InstalledDocument
-	(*ExecutorStatusBody)(nil),     // 22: warden.v1.ExecutorStatusBody
-	(*FrozenPlaybook)(nil),         // 23: warden.v1.FrozenPlaybook
-	(*FeatureLevel)(nil),           // 24: warden.v1.FeatureLevel
-	(*DbInstanceHealth)(nil),       // 25: warden.v1.DbInstanceHealth
-	(*SignedDocument)(nil),         // 26: warden.v1.SignedDocument
-	(PrimitiveStatus)(0),           // 27: warden.v1.PrimitiveStatus
-	(PrimitiveErrorCode)(0),        // 28: warden.v1.PrimitiveErrorCode
-	(Engine)(0),                    // 29: warden.v1.Engine
+	(*ExecuteReply)(nil),           // 19: warden.v1.ExecuteReply
+	(*ExecutorResultBody)(nil),     // 20: warden.v1.ExecutorResultBody
+	(*TrustInstallResultBody)(nil), // 21: warden.v1.TrustInstallResultBody
+	(*InstalledDocument)(nil),      // 22: warden.v1.InstalledDocument
+	(*ExecutorStatusBody)(nil),     // 23: warden.v1.ExecutorStatusBody
+	(*FrozenPlaybook)(nil),         // 24: warden.v1.FrozenPlaybook
+	(*FeatureLevel)(nil),           // 25: warden.v1.FeatureLevel
+	(*DbInstanceHealth)(nil),       // 26: warden.v1.DbInstanceHealth
+	(*SignedDocument)(nil),         // 27: warden.v1.SignedDocument
+	(*PrimitiveResult)(nil),        // 28: warden.v1.PrimitiveResult
+	(PrimitiveStatus)(0),           // 29: warden.v1.PrimitiveStatus
+	(PrimitiveErrorCode)(0),        // 30: warden.v1.PrimitiveErrorCode
+	(Engine)(0),                    // 31: warden.v1.Engine
 }
 var file_warden_v1_executor_proto_depIdxs = []int32{
 	1,  // 0: warden.v1.IpcRefusal.code:type_name -> warden.v1.IpcRefusalCode
-	26, // 1: warden.v1.StatusReply.signed:type_name -> warden.v1.SignedDocument
-	26, // 2: warden.v1.TrustInstallReply.signed:type_name -> warden.v1.SignedDocument
-	2,  // 3: warden.v1.ExecutorResultBody.outcome:type_name -> warden.v1.ExecutorOutcome
-	3,  // 4: warden.v1.ExecutorResultBody.rejection_code:type_name -> warden.v1.EnvelopeRejectionCode
-	27, // 5: warden.v1.ExecutorResultBody.primitive_status:type_name -> warden.v1.PrimitiveStatus
-	28, // 6: warden.v1.ExecutorResultBody.primitive_error_code:type_name -> warden.v1.PrimitiveErrorCode
-	4,  // 7: warden.v1.ExecutorResultBody.stored_state:type_name -> warden.v1.StoredState
-	27, // 8: warden.v1.ExecutorResultBody.stored_primitive_status:type_name -> warden.v1.PrimitiveStatus
-	28, // 9: warden.v1.ExecutorResultBody.stored_primitive_error_code:type_name -> warden.v1.PrimitiveErrorCode
-	0,  // 10: warden.v1.TrustInstallResultBody.kind:type_name -> warden.v1.TrustKind
-	5,  // 11: warden.v1.TrustInstallResultBody.result:type_name -> warden.v1.TrustInstallResult
-	21, // 12: warden.v1.TrustInstallResultBody.installed:type_name -> warden.v1.InstalledDocument
-	0,  // 13: warden.v1.InstalledDocument.kind:type_name -> warden.v1.TrustKind
-	6,  // 14: warden.v1.InstalledDocument.sequence_state:type_name -> warden.v1.SequenceState
-	7,  // 15: warden.v1.InstalledDocument.hash_state:type_name -> warden.v1.HashState
-	14, // 16: warden.v1.ExecutorStatusBody.conditions:type_name -> warden.v1.HealthCondition
-	8,  // 17: warden.v1.ExecutorStatusBody.trust_state:type_name -> warden.v1.TrustState
-	21, // 18: warden.v1.ExecutorStatusBody.installed:type_name -> warden.v1.InstalledDocument
-	23, // 19: warden.v1.ExecutorStatusBody.frozen:type_name -> warden.v1.FrozenPlaybook
-	24, // 20: warden.v1.ExecutorStatusBody.feature_level:type_name -> warden.v1.FeatureLevel
-	13, // 21: warden.v1.ExecutorStatusBody.database_unavailable_reason:type_name -> warden.v1.DatabaseUnavailableReason
-	25, // 22: warden.v1.ExecutorStatusBody.db_instances:type_name -> warden.v1.DbInstanceHealth
-	9,  // 23: warden.v1.FeatureLevel.cgroup_version:type_name -> warden.v1.CgroupVersion
-	10, // 24: warden.v1.FeatureLevel.helper_launch:type_name -> warden.v1.HelperLaunchMethod
-	11, // 25: warden.v1.FeatureLevel.helper_cleanup:type_name -> warden.v1.HelperCleanupMethod
-	12, // 26: warden.v1.FeatureLevel.process_identity:type_name -> warden.v1.ProcessIdentityMethod
-	29, // 27: warden.v1.DbInstanceHealth.engine:type_name -> warden.v1.Engine
-	15, // 28: warden.v1.DbInstanceHealth.conditions:type_name -> warden.v1.DbCondition
-	29, // [29:29] is the sub-list for method output_type
-	29, // [29:29] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	27, // 1: warden.v1.StatusReply.signed:type_name -> warden.v1.SignedDocument
+	27, // 2: warden.v1.TrustInstallReply.signed:type_name -> warden.v1.SignedDocument
+	27, // 3: warden.v1.ExecuteReply.signed_result:type_name -> warden.v1.SignedDocument
+	28, // 4: warden.v1.ExecuteReply.primitive_result:type_name -> warden.v1.PrimitiveResult
+	2,  // 5: warden.v1.ExecutorResultBody.outcome:type_name -> warden.v1.ExecutorOutcome
+	3,  // 6: warden.v1.ExecutorResultBody.rejection_code:type_name -> warden.v1.EnvelopeRejectionCode
+	29, // 7: warden.v1.ExecutorResultBody.primitive_status:type_name -> warden.v1.PrimitiveStatus
+	30, // 8: warden.v1.ExecutorResultBody.primitive_error_code:type_name -> warden.v1.PrimitiveErrorCode
+	4,  // 9: warden.v1.ExecutorResultBody.stored_state:type_name -> warden.v1.StoredState
+	29, // 10: warden.v1.ExecutorResultBody.stored_primitive_status:type_name -> warden.v1.PrimitiveStatus
+	30, // 11: warden.v1.ExecutorResultBody.stored_primitive_error_code:type_name -> warden.v1.PrimitiveErrorCode
+	0,  // 12: warden.v1.TrustInstallResultBody.kind:type_name -> warden.v1.TrustKind
+	5,  // 13: warden.v1.TrustInstallResultBody.result:type_name -> warden.v1.TrustInstallResult
+	22, // 14: warden.v1.TrustInstallResultBody.installed:type_name -> warden.v1.InstalledDocument
+	0,  // 15: warden.v1.InstalledDocument.kind:type_name -> warden.v1.TrustKind
+	6,  // 16: warden.v1.InstalledDocument.sequence_state:type_name -> warden.v1.SequenceState
+	7,  // 17: warden.v1.InstalledDocument.hash_state:type_name -> warden.v1.HashState
+	14, // 18: warden.v1.ExecutorStatusBody.conditions:type_name -> warden.v1.HealthCondition
+	8,  // 19: warden.v1.ExecutorStatusBody.trust_state:type_name -> warden.v1.TrustState
+	22, // 20: warden.v1.ExecutorStatusBody.installed:type_name -> warden.v1.InstalledDocument
+	24, // 21: warden.v1.ExecutorStatusBody.frozen:type_name -> warden.v1.FrozenPlaybook
+	25, // 22: warden.v1.ExecutorStatusBody.feature_level:type_name -> warden.v1.FeatureLevel
+	13, // 23: warden.v1.ExecutorStatusBody.database_unavailable_reason:type_name -> warden.v1.DatabaseUnavailableReason
+	26, // 24: warden.v1.ExecutorStatusBody.db_instances:type_name -> warden.v1.DbInstanceHealth
+	9,  // 25: warden.v1.FeatureLevel.cgroup_version:type_name -> warden.v1.CgroupVersion
+	10, // 26: warden.v1.FeatureLevel.helper_launch:type_name -> warden.v1.HelperLaunchMethod
+	11, // 27: warden.v1.FeatureLevel.helper_cleanup:type_name -> warden.v1.HelperCleanupMethod
+	12, // 28: warden.v1.FeatureLevel.process_identity:type_name -> warden.v1.ProcessIdentityMethod
+	31, // 29: warden.v1.DbInstanceHealth.engine:type_name -> warden.v1.Engine
+	15, // 30: warden.v1.DbInstanceHealth.conditions:type_name -> warden.v1.DbCondition
+	31, // [31:31] is the sub-list for method output_type
+	31, // [31:31] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_warden_v1_executor_proto_init() }
@@ -2560,16 +2624,16 @@ func file_warden_v1_executor_proto_init() {
 	file_warden_v1_primitive_result_proto_init()
 	file_warden_v1_trust_document_proto_init()
 	file_warden_v1_typed_request_proto_init()
-	file_warden_v1_executor_proto_msgTypes[3].OneofWrappers = []any{}
 	file_warden_v1_executor_proto_msgTypes[4].OneofWrappers = []any{}
-	file_warden_v1_executor_proto_msgTypes[6].OneofWrappers = []any{}
+	file_warden_v1_executor_proto_msgTypes[5].OneofWrappers = []any{}
+	file_warden_v1_executor_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_warden_v1_executor_proto_rawDesc), len(file_warden_v1_executor_proto_rawDesc)),
 			NumEnums:      16,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
