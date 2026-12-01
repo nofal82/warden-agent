@@ -18,6 +18,7 @@ control plane, in two proto packages (decision 0008, amended 2026-10-25):
 | `v1/executor.proto` | `executor-ipc.md` §4.3, §4.5–§4.9; `action-envelope.md` §4.4–§4.6 |
 | `v1/trust_document.proto` | `signing-and-updates.md` §4.1–§4.7; `agent-identity.md` §4.1, §4.3 |
 | `v1/trust_state.proto` | `action-envelope.md` §4.4a (the executor's local trust-state file) |
+| `v1/executor_store.proto` | `action-envelope.md` §4.4.1 (the executor's local store records) |
 | `agentapi/v1/enrollment.proto` | `agent-api.md` §4.3 |
 | `agentapi/v1/stream.proto` | `agent-api.md` §4.4, §4.5 |
 | `agentapi/v1/outbox.proto` | `agent-api.md` §4.6 |

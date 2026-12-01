@@ -1,0 +1,133 @@
+// Executor store records: the root-only replay and idempotency store of
+// warden-executor under /var/lib/warden-executor/envelopes/. Each file
+// holds exactly one of these messages, in protobuf wire format only.
+//
+// Source of truth: warden/specs/action-envelope.md §4.4.1 (R22–R27, R41);
+// format stability: signing-and-updates.md R58.
+// Field and enum numbers are final wire numbers: never renumber or reuse
+// one; remove one only by reserving its number and name. The V1 format is
+// fixed: any change to fields or limits is a new format_version with a
+// tested migration and a spec revision (§4.4.4).
+//
+// The store never leaves the server and the agent never reads it, so no
+// field carries a redact_class. Limits below are descriptor data only
+// (decision 0008); the executor's decoder keeps its hand-written checks of
+// every presence rule and combination of §4.4.1 and never reads the
+// options.
+//
+// Timestamps are int64 Unix seconds, as in the envelope.
+
+syntax = "proto3";
+
+package warden.v1;
+
+import "warden/v1/executor.proto";
+import "warden/v1/options.proto";
+import "warden/v1/primitive_result.proto";
+
+option go_package = "github.com/nofal82/warden-agent/api/proto/warden/v1;wardenv1";
+
+// ActionRecord is by-action/<hex SHA-256 of action_id>.
+// MAX_ACTION_RECORD_BYTES.
+message ActionRecord {
+  option (max_message_bytes) = 512;
+  // Exactly 1.
+  uint32 format_version = 1 [
+    (min_uint) = 1,
+    (max_uint) = 1
+  ];
+  // SHA-256 of the envelope's idempotency_key.
+  bytes idempotency_key_sha256 = 2 [
+    (min_bytes) = 32,
+    (max_bytes) = 32
+  ];
+  // SHA-256 of the envelope's signed body bytes.
+  bytes body_sha256 = 3 [
+    (min_bytes) = 32,
+    (max_bytes) = 32
+  ];
+  // The envelope's expires_at (§4.2 limits, R16).
+  int64 expires_at = 4 [
+    (min_int) = 1,
+    (max_int) = 1099511627775
+  ];
+  StoredState state = 5 [(required) = true];
+  // action-envelope §4.2 pattern (R41).
+  string playbook_id = 6 [
+    (max_bytes) = 63,
+    (pattern) = "^[a-z][a-z0-9-]{1,62}$"
+  ];
+  // The class of the envelope's primitive (typed-action-catalog R2; R41).
+  PrimitiveClass primitive_class = 7 [(required) = true];
+  // Executor clock, 1 … 2^63 − 1 (R41).
+  int64 recorded_at = 8 [
+    (min_int) = 1,
+    (max_int) = 9223372036854775807
+  ];
+}
+
+// KeyRecord is by-key/<hex SHA-256 of idempotency_key>.
+// MAX_KEY_RECORD_BYTES.
+message KeyRecord {
+  option (max_message_bytes) = 512;
+  // Exactly 1.
+  uint32 format_version = 1 [
+    (min_uint) = 1,
+    (max_uint) = 1
+  ];
+  // The action_id of the envelope that created the record (UUID v7).
+  string action_id = 2 [
+    (min_bytes) = 36,
+    (max_bytes) = 36,
+    (pattern) = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  ];
+  // As ActionRecord.body_sha256.
+  bytes body_sha256 = 3 [
+    (min_bytes) = 32,
+    (max_bytes) = 32
+  ];
+  // The expires_at of the first envelope recorded for the key (R25),
+  // never changed.
+  int64 expires_at = 4 [
+    (min_int) = 1,
+    (max_int) = 1099511627775
+  ];
+  StoredState state = 5 [(required) = true];
+  // Absent exactly when STARTED; SUCCEEDED or NO_CHANGE with SUCCEEDED,
+  // FAILED or TIMED_OUT with FAILED; ROLLED_BACK: OQ39.
+  PrimitiveStatus primitive_status = 6;
+  // Present only with primitive_status FAILED (executor-ipc §4.6.1
+  // field 10).
+  PrimitiveErrorCode primitive_error_code = 7;
+}
+
+// Watermark is envelopes/watermark: CLOCK_WATERMARK (R24) and the highest
+// recorded envelope_counter (R23a), always written together.
+// MAX_WATERMARK_BYTES.
+message Watermark {
+  option (max_message_bytes) = 64;
+  // Exactly 1.
+  uint32 format_version = 1 [
+    (min_uint) = 1,
+    (max_uint) = 1
+  ];
+  // INITIAL only from the installer and the recovery tool.
+  WatermarkState watermark_state = 2 [(required) = true];
+  // Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
+  int64 created_at = 3;
+  // Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
+  uint64 envelope_counter = 4 [(max_uint) = 9223372036854775807];
+}
+
+// PrimitiveClass is the class of a primitive (typed-action-catalog R2).
+enum PrimitiveClass {
+  PRIMITIVE_CLASS_UNSPECIFIED = 0;
+  PRIMITIVE_CLASS_READ = 1;
+  PRIMITIVE_CLASS_ACT = 2;
+}
+
+enum WatermarkState {
+  WATERMARK_STATE_UNSPECIFIED = 0;
+  WATERMARK_STATE_INITIAL = 1;
+  WATERMARK_STATE_ADVANCED = 2;
+}
