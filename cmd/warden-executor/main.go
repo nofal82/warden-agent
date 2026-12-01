@@ -16,6 +16,7 @@ import (
 
 	"github.com/nofal82/warden-agent/internal/executor"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
+	"github.com/nofal82/warden-agent/internal/executor/primitives"
 	"github.com/nofal82/warden-agent/internal/executor/resultkey"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
 )
@@ -50,7 +51,7 @@ func run(ctx context.Context, args []string, p rootfile.Policy, paths executor.P
 		return 1
 	}
 	slog.Info("executor started", "execute_allowed", st.ExecuteAllowed(), "agent_socket_allowed", st.AgentSocketAllowed())
-	svc := executor.NewService(p, paths, st, time.Now)
+	svc := executor.NewService(p, paths, st, time.Now, primitives.Set{})
 	defer svc.Close()
 	go reloads(ctx, svc)
 	srv := listen(p, paths.SocketDir, st)

@@ -12,8 +12,10 @@ import (
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
+	"github.com/nofal82/warden-agent/internal/executor/primitives"
 	"github.com/nofal82/warden-agent/internal/executor/resultkey"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
+	"github.com/nofal82/warden-agent/internal/executor/store"
 )
 
 // BinaryVersion is the running executor's compiled-in version (executor-ipc
@@ -31,10 +33,12 @@ type Service struct {
 	now      func() time.Time
 	started  int64
 	serverID string
+	prims    primitives.Set
 
 	mu   sync.Mutex // R20: installs and reloads, one at a time
 	lock *os.File   // the R34a lock while held
 	snap atomic.Pointer[trust]
+	db   *store.Store // open while the lock is held (action-envelope §4.4.4)
 
 	slot      atomic.Bool   // the execution slot (R26)
 	resultSeq atomic.Uint64 // R36a, per boot, agent socket only
@@ -42,8 +46,9 @@ type Service struct {
 
 // NewService takes the R34a lock and loads the trust state; every failure
 // fails closed and is reported in status, never stops the executor.
-func NewService(p rootfile.Policy, paths Paths, st *State, now func() time.Time) *Service {
-	s := &Service{p: p, paths: paths, st: st, now: now, started: now().UnixMilli()}
+// prims is the primitive registry; an empty set refuses every playbook.
+func NewService(p rootfile.Policy, paths Paths, st *State, now func() time.Time, prims primitives.Set) *Service {
+	s := &Service{p: p, paths: paths, st: st, now: now, started: now().UnixMilli(), prims: prims}
 	s.serverID = readServerID(p, paths.ServerID)
 	s.Reload()
 	return s
@@ -110,6 +115,7 @@ func (s *Service) Dispatch(_ context.Context, r ipcserver.Request) ([]byte, erro
 // that will be signed on the agent socket (R36a).
 type header struct {
 	serverID string
+	prims    primitives.Set
 	seq      uint64
 	bootID   []byte
 }

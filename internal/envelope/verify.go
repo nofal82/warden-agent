@@ -73,6 +73,9 @@ type Verifier struct {
 type Verified struct {
 	Body  *wardenv1.EnvelopeBody
 	KeyID KeyID
+	// BodySHA256 is the SHA-256 of the signed body bytes (ActionRecord
+	// field 3, executor-ipc §4.6.1 field 5).
+	BodySHA256 [32]byte
 }
 
 // NewVerifier returns a verifier for cfg. It refuses a missing clock or a
