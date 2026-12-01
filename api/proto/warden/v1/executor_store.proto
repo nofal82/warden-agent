@@ -113,7 +113,8 @@ message Watermark {
   ];
   // INITIAL only from the installer and the recovery tool.
   WatermarkState watermark_state = 2 [(required) = true];
-  // Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
+  // Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED. The least
+  // value (no negative time) is the store decoder's check (#77).
   int64 created_at = 3;
   // Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
   uint64 envelope_counter = 4 [(max_uint) = 9223372036854775807];

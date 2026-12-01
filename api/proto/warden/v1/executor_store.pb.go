@@ -360,7 +360,8 @@ type Watermark struct {
 	FormatVersion uint32 `protobuf:"varint,1,opt,name=format_version,json=formatVersion,proto3" json:"format_version,omitempty"`
 	// INITIAL only from the installer and the recovery tool.
 	WatermarkState WatermarkState `protobuf:"varint,2,opt,name=watermark_state,json=watermarkState,proto3,enum=warden.v1.WatermarkState" json:"watermark_state,omitempty"`
-	// Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
+	// Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED. The least
+	// value (no negative time) is the store decoder's check (#77).
 	CreatedAt int64 `protobuf:"varint,3,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	// Absent exactly when INITIAL; 1 … 2^63 − 1 when ADVANCED.
 	EnvelopeCounter uint64 `protobuf:"varint,4,opt,name=envelope_counter,json=envelopeCounter,proto3" json:"envelope_counter,omitempty"`

@@ -246,6 +246,12 @@ func TestStoreRecordScannerRefuses(t *testing.T) {
 		{"Watermark", "envelope_counter before created_at", cat(wVarint(1, 1), wVarint(2, wmAdvanced),
 			wVarint(4, 1), wVarint(3, 1)), wirescan.ErrNonCanonical},
 		{"Watermark", "truncated: last byte cut", wm[:len(wm)-1], wirescan.ErrMalformed},
+		// From the security review of #92.
+		{"ActionRecord", "explicit state 0", cat(wVarint(1, 1), wVarint(5, 0)), wirescan.ErrNonCanonical},
+		{"KeyRecord", "explicit empty action_id", cat(wVarint(1, 1), wBytes(2, nil)), wirescan.ErrNonCanonical},
+		{"Watermark", "11-byte varint", cat(wVarint(1, 1), []byte{0x10}, bytes.Repeat([]byte{0x80}, 10), []byte{0x01}),
+			wirescan.ErrMalformed},
+		{"Watermark", "field number 0", cat([]byte{0x00, 0x01}, wm), wirescan.ErrMalformed},
 	}
 	for _, c := range cases {
 		t.Run(c.msg+"/"+c.name, func(t *testing.T) {
@@ -305,4 +311,40 @@ func FuzzWatermarkDecode(f *testing.F) {
 	wm := wmAdvancedWire()
 	fuzzCanonical(f, "Watermark", nil, wm, wmInitialWire(), wVarint(1, 1), cat(wm, wVarint(5, 1)),
 		cat(wVarint(1, 1), wVarint(2, wmAdvanced), wVarint(3, 0), wVarint(4, 1)), wm[:len(wm)-1])
+}
+
+// TestStoreRecordDecodeRefusesInvalidUTF8: an id that is not UTF-8 never
+// decodes (proto3 string), whatever the scanner says.
+func TestStoreRecordDecodeRefusesInvalidUTF8(t *testing.T) {
+	for msg, in := range map[string][]byte{
+		"ActionRecord": cat(wVarint(1, 1), wBytes(6, []byte{0xff, 0xfe})),
+		"KeyRecord":    cat(wVarint(1, 1), wBytes(2, []byte{0xc0, 0x80})),
+	} {
+		if _, err := strictDecode(t, storeType(t, msg), in); err == nil {
+			t.Errorf("%s: invalid UTF-8 id decoded", msg)
+		}
+	}
+}
+
+// TestStoreRecordValueRulesLeftToDecoder pins what the scanner accepts
+// although §4.4.1 refuses it: a negative time and an unknown enum value.
+// These are value rules, so the executor's store decoder (#77) must
+// refuse each one; this test fails if the scanner's behaviour changes,
+// so the split stays visible.
+func TestStoreRecordValueRulesLeftToDecoder(t *testing.T) {
+	neg := uint64(1<<64 - 1) // int64 −1 as a 10-byte varint
+	cases := []struct {
+		msg, name string
+		in        []byte
+	}{
+		{"ActionRecord", "expires_at -1", cat(wVarint(1, 1), wVarint(4, neg))},
+		{"ActionRecord", "state 99", cat(wVarint(1, 1), wVarint(5, 99))},
+		{"Watermark", "created_at -1", cat(wVarint(1, 1), wVarint(2, wmAdvanced), wVarint(3, neg), wVarint(4, 1))},
+		{"Watermark", "watermark_state -1", cat(wVarint(1, 1), wVarint(2, neg))},
+	}
+	for _, c := range cases {
+		if _, err := strictDecode(t, storeType(t, c.msg), c.in); err != nil {
+			t.Errorf("%s/%s: scanner refused (%v); move the case to the scanner table", c.msg, c.name, err)
+		}
+	}
 }
