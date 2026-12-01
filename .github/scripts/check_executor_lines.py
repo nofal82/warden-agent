@@ -4,7 +4,7 @@
 Counts every physical line (blank lines and comments included, so the count
 cannot be shrunk by formatting) of the non-test, non-generated Go files under
 internal/executor/ and cmd/warden-executor/, and fails when the total is above
-3,000.
+3,300.
 
   * non-test: the file name does not end in _test.go
   * generated: a line matching the Go convention
@@ -21,7 +21,8 @@ import re
 import sys
 
 TREES = ("internal/executor", "cmd/warden-executor")
-CEILING = 3000
+# M2 executor ceiling 3,300: Go reviewer ruling dated 2026-12-01.
+CEILING = 3300
 GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.$")
 PACKAGE = re.compile(r"^package\s")
 

@@ -39,7 +39,7 @@ executor-net: ## executor-ipc AC2a: executor has no network deps, dials, resolve
 	python3 .github/scripts/test_check_executor_net.py
 	python3 .github/scripts/check_executor_net.py
 
-executor-lines: ## Decision 0014 gate 4: executor at most 3,000 non-test, non-generated lines
+executor-lines: ## Decision 0014 gate 4: executor at most 3,300 non-test, non-generated lines
 	python3 .github/scripts/test_check_executor_lines.py
 	python3 .github/scripts/check_executor_lines.py
 
