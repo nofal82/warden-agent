@@ -697,6 +697,41 @@ var v1Table = msgTable{
 		{1, "playbook_id", "string", o(maxB(63), pat(playbookID))},
 		{2, "unfrozen_at", "int64", o(minI(1), maxI(1<<63-1))},
 	}},
+	// action-envelope §4.4.1 (issue #92): the executor store records.
+	// V5: max_message_bytes is MAX_ACTION_RECORD_BYTES,
+	// MAX_KEY_RECORD_BYTES and MAX_WATERMARK_BYTES. V4: every enum whose
+	// UNSPECIFIED is invalid with no presence condition is required. V1:
+	// primitive_status, primitive_error_code and the watermark values are
+	// "absent exactly when"; their least values and the combinations stay
+	// hand-written (OQ39 too). Local root-only state the agent never
+	// reads, so no redact_class.
+	"ActionRecord": {opts: maxMsg(512), fields: []fieldSpec{
+		{1, "format_version", "uint32", formatV1},
+		{2, "idempotency_key_sha256", "bytes", exactB(32)},
+		{3, "body_sha256", "bytes", exactB(32)},
+		// The envelope's expires_at, §4.2 limits (R16), as EnvelopeBody.
+		{4, "expires_at", "int64", o(minI(1), maxI(1<<40-1))},
+		{5, "state", "E:StoredState", req},
+		{6, "playbook_id", "string", o(maxB(63), pat(playbookID))},
+		{7, "primitive_class", "E:PrimitiveClass", req},
+		{8, "recorded_at", "int64", o(minI(1), maxI(1<<63-1))},
+	}},
+	"KeyRecord": {opts: maxMsg(512), fields: []fieldSpec{
+		{1, "format_version", "uint32", formatV1},
+		{2, "action_id", "string", o(exactB(36), pat(uuidV7))},
+		{3, "body_sha256", "bytes", exactB(32)},
+		{4, "expires_at", "int64", o(minI(1), maxI(1<<40-1))},
+		{5, "state", "E:StoredState", req},
+		{6, "primitive_status", "E:PrimitiveStatus", none},
+		{7, "primitive_error_code", "E:PrimitiveErrorCode", none},
+	}},
+	"Watermark": {opts: maxMsg(64), fields: []fieldSpec{
+		{1, "format_version", "uint32", formatV1},
+		{2, "watermark_state", "E:WatermarkState", req},
+		// V1: 1 … 2^63 − 1 when ADVANCED, absent when INITIAL.
+		{3, "created_at", "int64", none},
+		{4, "envelope_counter", "uint64", maxU(1<<63 - 1)},
+	}},
 }
 
 // trustDocMessages are the warden.v1 messages of signing-and-updates
@@ -720,11 +755,14 @@ var ipcTransportMessages = map[string]bool{
 }
 
 // localStateMessages are the warden.v1 messages of action-envelope §4.4a
-// (issue #87): the executor's trust-state file, local root-only state the
+// (issue #87) and §4.4.1 (issue #92): the executor's trust-state file and
+// store records, local root-only state the
 // agent never reads or writes. No class-table walk may reach them, and
 // they are outside redaction.md R5's walk.
 var localStateMessages = map[string]bool{
 	"TrustStateFile": true, "TrustRecord": true, "UnfrozenPlaybook": true,
+	// action-envelope §4.4.1 (issue #92): the executor store records.
+	"ActionRecord": true, "KeyRecord": true, "Watermark": true,
 }
 
 // validityEntry is the row of CaEntry and CheckpointKeyEntry

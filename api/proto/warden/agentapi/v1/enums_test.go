@@ -104,6 +104,9 @@ var v1Enums = enumTable{
 	// action-envelope §4.4a (issue #87)
 	"RecoveryState": {"NO_RECOVERY", "PENDING", "CLEARED"},
 	"FloorState":    {"NO_FLOOR", "FLOOR_RECORDED"},
+	// action-envelope §4.4.1 (issue #92)
+	"PrimitiveClass": {"READ", "ACT"},
+	"WatermarkState": {"INITIAL", "ADVANCED"},
 	// executor-ipc §4.9
 	"HealthCondition": {"RECOVERY_IN_PROGRESS", "LOCK_FILE_MISSING", "TRUST_STATE_NEEDS_REPAIR",
 		"SERVER_IDENTITY_MISSING", "DOCUMENT_HASH_MISMATCH", "RECOVERY_PENDING",
@@ -295,7 +298,7 @@ func TestReusedEnumsNotRedeclared(t *testing.T) {
 	for _, ed := range allEnums(packageFiles(t, wardenPkg)) {
 		count[ed.Name()]++
 	}
-	for _, name := range []protoreflect.Name{"Engine", "PrimitiveStatus", "PrimitiveErrorCode", "TrustKind"} {
+	for _, name := range []protoreflect.Name{"Engine", "PrimitiveStatus", "PrimitiveErrorCode", "TrustKind", "StoredState"} {
 		if count[name] != 1 {
 			t.Errorf("warden.v1 declares enum %s %d times, want 1", name, count[name])
 		}
