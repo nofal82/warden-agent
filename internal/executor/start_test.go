@@ -33,6 +33,8 @@ func TestDefaultPaths(t *testing.T) {
 		TrustState:     "/var/lib/warden-executor/trust-state",
 		TrustLock:      "/var/lib/warden-executor/trust-state.lock",
 		ControlPlaneCA: "/etc/warden-agent/controlplane-ca.pem",
+		// The executor store (action-envelope §4.4, #77).
+		Store: "/var/lib/warden-executor/envelopes",
 	}
 	if DefaultPaths() != want {
 		t.Fatalf("DefaultPaths %+v, want %+v", DefaultPaths(), want)
