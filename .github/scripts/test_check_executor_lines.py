@@ -47,7 +47,7 @@ class CountTest(unittest.TestCase):
         self.assertEqual(cel.count(self.root)[0], 2)
 
     def test_boundary(self):
-        write(self.root, "internal/executor/a.go", "package a\n" * 3000)
+        write(self.root, "internal/executor/a.go", "package a\n" * 3300)
         self.assertEqual(cel.main(["--root", self.root]), 0)
         write(self.root, "cmd/warden-executor/m.go", "package main\n")
         self.assertEqual(cel.main(["--root", self.root]), 1)
