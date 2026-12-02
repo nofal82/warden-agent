@@ -15,7 +15,7 @@ import (
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/envelope"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
-	"github.com/nofal82/warden-agent/internal/executor/store"
+	"github.com/nofal82/warden-agent/internal/executorstore"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 

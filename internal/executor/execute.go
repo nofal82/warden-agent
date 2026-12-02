@@ -15,7 +15,7 @@ import (
 	"github.com/nofal82/warden-agent/internal/envelope"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
 	"github.com/nofal82/warden-agent/internal/executor/primitives"
-	"github.com/nofal82/warden-agent/internal/executor/store"
+	"github.com/nofal82/warden-agent/internal/executorstore"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 

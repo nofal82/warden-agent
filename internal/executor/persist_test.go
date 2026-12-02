@@ -14,7 +14,7 @@ import (
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
-	"github.com/nofal82/warden-agent/internal/executor/store"
+	"github.com/nofal82/warden-agent/internal/executorstore"
 )
 
 // TestStoreSurvivesRestart: an envelope accepted by one executor process
