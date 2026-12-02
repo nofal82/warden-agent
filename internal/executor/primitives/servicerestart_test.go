@@ -255,7 +255,7 @@ func TestResolve(t *testing.T) {
 		want Refusal
 	}{
 		{"inactive oneshot: no P11 exception", unit("nginx.service", "inactive", "oneshot"), Scope{Categories: catWeb}, TargetNotFound},
-		{"protected alias in Names", unit("nginx.service", "active", "forking", "nginx.service", "dbus-org.freedesktop.login1.service"), Scope{Categories: catWeb}, TargetProtected},
+		{"protected alias in Names", unit("nginx.service", "active", "forking", "nginx.service", "sshd.service"), Scope{Categories: catWeb}, TargetProtected},
 		{"protected template", unit("wg-quick@wg0.service", "active", "oneshot"), Scope{Categories: catAll, AdminListed: []string{"wg-quick@wg0.service"}}, TargetProtected},
 		{"docker protected despite ALL and admin list", unit("docker.service", "active", "notify"), Scope{Categories: catAll, AdminListed: []string{"docker.service"}}, TargetProtected},
 		{"web unit under DATABASE only", unit("nginx.service", "active", "forking"), Scope{Categories: catDB}, TargetNotAllowed},
@@ -365,9 +365,9 @@ func copyBin(t *testing.T, dir, src string) string {
 	if err != nil {
 		t.Skipf("%s not available: %v", src, err)
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	dst := filepath.Join(dir, filepath.Base(src))
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o700)
+	out, err := os.OpenFile(filepath.Clean(dst), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestBinaryR8Refusals(t *testing.T) {
 	}{
 		{"script with #!", func(t *testing.T, dir string) string {
 			p := filepath.Join(dir, "script")
-			if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			return p

@@ -13,9 +13,21 @@ type Primitive interface {
 	Class() wardenv1.PrimitiveClass
 	Timeout() time.Duration
 	// Validate is check 20: nil only for a request the primitive accepts.
-	Validate(ctx context.Context, r *wardenv1.TypedRequest) error
-	// Run executes the validated request and always returns a result.
-	Run(ctx context.Context, r *wardenv1.TypedRequest) *wardenv1.PrimitiveResult
+	// It is static only and does no I/O: it runs under the R20 mutex with
+	// no deadline (Go reviewer round 5).
+	Validate(r *wardenv1.TypedRequest) error
+	// Run executes the validated request under its timeout, runs every
+	// live check on its targets first (§5.1 step 4), and always returns a
+	// result.
+	Run(ctx context.Context, r *wardenv1.TypedRequest, sc Scope) *wardenv1.PrimitiveResult
+}
+
+// Scope is what the installed catalog entry and server manifest allow the
+// playbook to act on (typed-action-catalog R6a), never read from the
+// request or the agent.
+type Scope struct {
+	Categories  []wardenv1.UnitCategory // catalog entry unit_categories
+	AdminListed []string                // manifest admin_listed_units
 }
 
 // Set maps each registered primitive by its catalog enum. An empty Set

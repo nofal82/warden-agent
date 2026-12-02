@@ -62,6 +62,7 @@ func (s *Service) Reload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.snap.Store(s.load())
+	s.pruneIfDue() // due at start and after the store is reopened
 	s.publishStore()
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -348,6 +349,10 @@ func (s *Store) Count() int { return max(s.files[0], s.files[1]) }
 // Unreadable is the number of entries that fail §4.4.4 or are stray
 // (§4.4.5), as of the last scan, for executor health.
 func (s *Store) Unreadable() int { return s.bad }
+
+// Playbooks returns the playbook_id of every readable by-action record,
+// sorted.
+func (s *Store) Playbooks() []string { return slices.Sorted(maps.Keys(s.index)) }
 
 // History returns the readable by-action records of a playbook ordered by
 // recorded_at, ties in write order.
