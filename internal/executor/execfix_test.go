@@ -101,6 +101,7 @@ type fakePrim struct {
 	res   *wardenv1.PrimitiveResult
 	verr  error
 	runs  atomic.Int32
+	scope primitives.Scope // the Scope of the last Run (R6a)
 }
 
 func newFake(c wardenv1.PrimitiveClass) *fakePrim {
@@ -112,7 +113,8 @@ func newFake(c wardenv1.PrimitiveClass) *fakePrim {
 func (f *fakePrim) Class() wardenv1.PrimitiveClass { return f.class }
 func (f *fakePrim) Timeout() time.Duration         { return 5 * time.Second }
 
-func (f *fakePrim) Validate(_ context.Context, r *wardenv1.TypedRequest) error {
+// Validate is static (check 20, round 5): no context, no I/O.
+func (f *fakePrim) Validate(r *wardenv1.TypedRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r == nil {
@@ -121,10 +123,11 @@ func (f *fakePrim) Validate(_ context.Context, r *wardenv1.TypedRequest) error {
 	return f.verr
 }
 
-func (f *fakePrim) Run(_ context.Context, _ *wardenv1.TypedRequest) *wardenv1.PrimitiveResult {
+func (f *fakePrim) Run(_ context.Context, _ *wardenv1.TypedRequest, sc primitives.Scope) *wardenv1.PrimitiveResult {
 	f.runs.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.scope = sc
 	return proto.Clone(f.res).(*wardenv1.PrimitiveResult)
 }
 
@@ -144,6 +147,12 @@ func (f *fakePrim) set(st wardenv1.PrimitiveStatus, code wardenv1.PrimitiveError
 		r.Result = typedResult()
 	}
 	f.res = r
+}
+
+func (f *fakePrim) lastScope() primitives.Scope {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scope
 }
 
 func (f *fakePrim) refuse(err error) {

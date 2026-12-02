@@ -122,7 +122,8 @@ func envelopeKeys(ks *trustdoc.Keyset) *envelope.KeySet {
 }
 
 // openStore opens the store once the R34a lock is held, and again after a
-// failure (a reload retries), then prunes it (§4.4.7, at start).
+// failure (a reload retries); the start prune follows once the trust state
+// is loaded (Reload).
 func (s *Service) openStore() {
 	if s.db != nil {
 		return
@@ -133,7 +134,6 @@ func (s *Service) openStore() {
 		return
 	}
 	s.db, s.pruned = db, 0
-	s.pruneIfDue()
 }
 
 // lockState takes the R34a lock if it is not held yet.

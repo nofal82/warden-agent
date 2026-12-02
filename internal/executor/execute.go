@@ -43,6 +43,7 @@ type verdict struct {
 	v        *envelope.Verified
 	prim     primitives.Primitive
 	class    wardenv1.PrimitiveClass
+	scope    primitives.Scope
 }
 
 func reject(c code) verdict { return verdict{code: c} }
@@ -53,7 +54,7 @@ func reject(c code) verdict { return verdict{code: c} }
 func (s *Service) execute(ctx context.Context, peer ipcserver.Peer, raw []byte) ([]byte, error) {
 	sum := sha256.Sum256(raw)
 	b := &wardenv1.ExecutorResultBody{EnvelopeSha256: sum[:], ReceivedLength: uint32(len(raw)), ReceivedAt: s.now().UnixMilli()} // #nosec G115 -- len ≤ MAX_ENVELOPE_BYTES (R12)
-	vd := s.admit(ctx, raw)
+	vd := s.admit(raw)
 	b.BodySha256, b.ActionId = vd.bodySHA, vd.actionID
 	if vd.code != 0 {
 		b.Outcome, b.RejectionCode = wardenv1.ExecutorOutcome_EXECUTOR_OUTCOME_REJECTED, vd.code
@@ -102,11 +103,11 @@ func (s *Service) executeReply(peer ipcserver.Peer, b *wardenv1.ExecutorResultBo
 }
 
 // admit runs checks 1–28 and records the action (R20, R23).
-func (s *Service) admit(ctx context.Context, raw []byte) verdict {
+func (s *Service) admit(raw []byte) verdict {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneIfDue() // may write pending freezes, so before the snapshot is read
 	t := s.snap.Load()
-	s.pruneIfDue()
 	sid := s.serverID
 	if sid == "" {
 		sid = noServerID
@@ -127,7 +128,7 @@ func (s *Service) admit(ctx context.Context, raw []byte) verdict {
 		vd.code = wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_WRONG_HOST
 		return vd
 	}
-	limit, c := s.checkDocs(ctx, t, &vd)
+	limit, c := s.checkDocs(t, &vd)
 	if c == 0 {
 		c = s.checkStore(t, &vd, limit)
 	}
@@ -137,7 +138,7 @@ func (s *Service) admit(ctx context.Context, raw []byte) verdict {
 
 // checkDocs is checks 12–21 against the installed catalog and manifest; it
 // returns the effective act-class limit (R40).
-func (s *Service) checkDocs(ctx context.Context, t *trust, vd *verdict) (uint32, code) {
+func (s *Service) checkDocs(t *trust, vd *verdict) (uint32, code) {
 	body, now := vd.v.Body, s.now().Unix()
 	if t.catalog == nil || t.manifest == nil || t.file.GetRecoveryState() == wardenv1.RecoveryState_RECOVERY_STATE_PENDING || !t.manifestKeyValid(now) {
 		return 0, wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_MANIFEST_REQUIRED
@@ -171,7 +172,7 @@ func (s *Service) checkDocs(ctx context.Context, t *trust, vd *verdict) (uint32,
 		return 0, wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_PRIMITIVE_NOT_IN_STEP
 	}
 	prim, ok := s.prims[p]
-	if !ok || prim.Validate(ctx, body.GetParams()) != nil {
+	if !ok || prim.Validate(body.GetParams()) != nil {
 		return 0, wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_PARAMETERS_INVALID
 	}
 	level := body.GetPolicyDecision().GetAutonomyLevel()
@@ -179,6 +180,7 @@ func (s *Service) checkDocs(ctx context.Context, t *trust, vd *verdict) (uint32,
 		return 0, wardenv1.EnvelopeRejectionCode_ENVELOPE_REJECTION_CODE_POLICY_DECISION_INVALID
 	}
 	vd.prim, vd.class = prim, prim.Class()
+	vd.scope = primitives.Scope{Categories: entry.GetUnitCategories(), AdminListed: t.manifest.Body.GetAdminListedUnits()}
 	limit, _ := t.catalog.MaxActStepsPerHour(id)
 	if enabled.MaxActStepsPerHour != nil {
 		limit = min(limit, enabled.GetMaxActStepsPerHour())
@@ -290,7 +292,7 @@ func (s *Service) record(db *store.Store, vd *verdict, w *wardenv1.Watermark) co
 func (s *Service) run(ctx context.Context, vd verdict) *wardenv1.PrimitiveResult {
 	ctx, cancel := context.WithTimeout(ctx, vd.prim.Timeout())
 	defer cancel()
-	r := vd.prim.Run(ctx, vd.v.Body.GetParams())
+	r := vd.prim.Run(ctx, vd.v.Body.GetParams(), vd.scope)
 	if store.ResultFits(storedState(r.GetStatus()), r.GetStatus(), r.GetErrorCode()) {
 		return r
 	}
@@ -320,7 +322,7 @@ func (s *Service) finish(vd verdict, r *wardenv1.PrimitiveResult) {
 		return
 	}
 	if vd.class == wardenv1.PrimitiveClass_PRIMITIVE_CLASS_ACT && state == wardenv1.StoredState_STORED_STATE_FAILED {
-		s.maybeFreeze(body.GetPlaybookId())
+		s.writeFreezes()
 	}
 }
 
@@ -347,35 +349,50 @@ func failedRun(f *wardenv1.TrustStateFile, db *store.Store, id string) bool {
 	return len(last) >= freezeFailures && !slices.Contains(last[len(last)-freezeFailures:], wardenv1.StoredState_STORED_STATE_SUCCEEDED)
 }
 
-// maybeFreeze records an R42 freeze in the trust state (atomic write,
-// frozen_at from the executor clock).
-func (s *Service) maybeFreeze(id string) {
+// writeFreezes records every pending R42 freeze (the store meets the
+// condition, the trust state does not list it) in one atomic trust-state
+// write, frozen_at from the executor clock. It is false when a freeze is
+// pending and was not written: the trust state is unavailable, or the
+// write failed or was refused for size (then fail closed, §4.4a).
+func (s *Service) writeFreezes() bool {
 	t := s.snap.Load()
 	if t.file == nil {
-		slog.Error("trust state unavailable; freeze not written, check 26 still applies it from the store", "playbook_id", id)
-		return
-	}
-	if frozen(t.file, id) || !failedRun(t.file, s.db, id) {
-		return
+		slog.Error("trust state unavailable; pending freezes not written, check 26 still applies them from the store")
+		return false
 	}
 	next := proto.Clone(t.file).(*wardenv1.TrustStateFile)
-	next.Frozen = append(next.Frozen, &wardenv1.FrozenPlaybook{PlaybookId: id, FrozenAt: s.now().Unix()})
-	slices.SortFunc(next.Frozen, func(a, b *wardenv1.FrozenPlaybook) int { return strings.Compare(a.GetPlaybookId(), b.GetPlaybookId()) })
-	slog.Warn("playbook frozen after three act-class failures in a row", "playbook_id", id)
-	if s.writeTrust(t, next) {
-		s.snap.Store(s.load())
+	for _, id := range s.db.Playbooks() {
+		if !frozen(t.file, id) && failedRun(t.file, s.db, id) {
+			next.Frozen = append(next.Frozen, &wardenv1.FrozenPlaybook{PlaybookId: id, FrozenAt: s.now().Unix()})
+			slog.Warn("playbook frozen after three act-class failures in a row", "playbook_id", id)
+		}
 	}
+	if len(next.Frozen) == len(t.file.GetFrozen()) {
+		return true
+	}
+	slices.SortFunc(next.Frozen, func(a, b *wardenv1.FrozenPlaybook) int { return strings.Compare(a.GetPlaybookId(), b.GetPlaybookId()) })
+	if !s.writeTrust(t, next) {
+		return false
+	}
+	s.snap.Store(s.load())
+	return true
 }
 
-// pruneIfDue runs §4.4.7 at most once per PRUNE_INTERVAL, before an
-// envelope's checks start. A failed prune closes the store (fail closed)
-// until the next reload.
+// pruneIfDue runs §4.4.7 at start and at most once per PRUNE_INTERVAL,
+// before an envelope's checks start, and only after every pending freeze
+// is in the trust state, so a prune never removes the records a freeze
+// rests on (Go reviewer round 5). A failed prune closes the store (fail
+// closed) until the next reload.
 func (s *Service) pruneIfDue() {
 	now := s.now().Unix()
 	if s.db == nil || now-s.pruned < store.PruneInterval {
 		return
 	}
 	s.pruned = now
+	if !s.writeFreezes() {
+		slog.Error("pending freeze not written; prune skipped")
+		return
+	}
 	if err := s.db.Prune(now); err != nil {
 		slog.Error("store prune failed; store unavailable until reload", "err", err)
 		s.db.Close()

@@ -51,7 +51,7 @@ func run(ctx context.Context, args []string, p rootfile.Policy, paths executor.P
 		return 1
 	}
 	slog.Info("executor started", "execute_allowed", st.ExecuteAllowed(), "agent_socket_allowed", st.AgentSocketAllowed())
-	svc := executor.NewService(p, paths, st, time.Now, primitives.Set{})
+	svc := executor.NewService(p, paths, st, time.Now, primitives.Default())
 	defer svc.Close()
 	go reloads(ctx, svc)
 	srv := listen(p, paths.SocketDir, st)
