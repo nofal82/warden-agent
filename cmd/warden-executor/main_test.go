@@ -192,8 +192,8 @@ func TestUnitMatchesSpec(t *testing.T) {
 }
 
 // TestRunServesStatusNotExecute: STATUS is answered (reply type 0x81, #76)
-// even with the trust state failed closed; until #77 an EXECUTE is closed
-// with no reply, so no primitive runs (executor-ipc R43).
+// even with the trust state failed closed; since #77 an EXECUTE of length 0
+// gets a signed MALFORMED result (0x82) and no primitive runs (executor-ipc R43).
 func TestRunServesStatusNotExecute(t *testing.T) {
 	p, paths := tree(t)
 	conf := "agent_uid=" + strconv.Itoa(os.Getuid()) + "\nsocket_gid=" + strconv.Itoa(os.Getgid()) + "\n"
@@ -217,7 +217,7 @@ func TestRunServesStatusNotExecute(t *testing.T) {
 	}
 	for _, req := range [][]byte{
 		{1, 0x01, 0, 0, 0, 0, 0, 0}, // STATUS: Dispatch, answered
-		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early, not yet
+		{1, 0x02, 0, 0, 0, 0, 0, 0}, // EXECUTE length 0: Early, a signed MALFORMED result (#77)
 	} {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "unix", sock)
@@ -235,8 +235,8 @@ func TestRunServesStatusNotExecute(t *testing.T) {
 		if req[1] == 0x01 && (n < 8 || out[1] != 0x81) {
 			t.Fatalf("STATUS answered with %d bytes %x, want a 0x81 reply", n, out[:n])
 		}
-		if req[1] == 0x02 && n != 0 {
-			t.Fatalf("EXECUTE answered with %d bytes before #77", n)
+		if req[1] == 0x02 && (n < 8 || out[1] != 0x82) {
+			t.Fatalf("EXECUTE answered with %d bytes %x, want a 0x82 reply", n, out[:n])
 		}
 		_ = c.Close()
 	}

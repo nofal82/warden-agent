@@ -62,6 +62,17 @@ message TrustInstallReply {
   bytes unsigned_body = 2 [(max_bytes) = 49152];
 }
 
+// ExecuteReply is the payload of reply type 0x82 (executor-ipc §4.5): the
+// signed ExecutorResultBody, and beside it, unsigned and at agent-trust
+// level, the primitive's typed result when it produced one (R33).
+message ExecuteReply {
+  option (max_message_bytes) = 49152;
+  SignedDocument signed_result = 1 [(required) = true];
+  // Present for EXECUTED with SUCCEEDED or NO_CHANGE, and FAILED only with
+  // PARTIAL; absent otherwise (typed-action-catalog §4.8 field 7).
+  PrimitiveResult primitive_result = 2;
+}
+
 enum IpcRefusalCode {
   IPC_REFUSAL_CODE_UNSPECIFIED = 0;
   IPC_REFUSAL_CODE_FRAME_INVALID = 1;

@@ -13,7 +13,9 @@ import (
 	"slices"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
+	"github.com/nofal82/warden-agent/internal/envelope"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
+	"github.com/nofal82/warden-agent/internal/executor/store"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 
@@ -35,6 +37,7 @@ type trust struct {
 	rootFP    []byte
 	keyset    *trustdoc.Keyset
 	keysetRaw []byte
+	envKeys   *envelope.KeySet // the keyset's envelope-role keys; nil trusts nothing
 	catalog   *trustdoc.VerifiedCatalog
 	manifest  *trustdoc.Manifest
 	caHashes  [][]byte
@@ -58,6 +61,7 @@ func (s *Service) load() *trust {
 	if t.state != wardenv1.TrustState_TRUST_STATE_AVAILABLE {
 		return t
 	}
+	s.openStore()
 	raw, err := s.p.ReadFile(s.paths.TrustState, 0o600, 1, MaxTrustStateBytes)
 	if err == nil {
 		t.file, err = ParseTrustState(raw)
@@ -76,6 +80,7 @@ func (s *Service) load() *trust {
 	if b, err := s.p.ReadFile(s.paths.Keyset, 0o600, 1, trustdoc.MaxKeysetBytes); err == nil {
 		if ks, err := trustdoc.VerifyKeyset(b, root); err == nil && hashIs(ks.Hash(), t.file.GetKeyset()) {
 			t.keyset, t.keysetRaw = ks, b
+			t.envKeys = envelopeKeys(ks)
 		}
 	}
 	if t.keyset != nil {
@@ -99,6 +104,36 @@ func (s *Service) load() *trust {
 		}
 	}
 	return t
+}
+
+// envelopeKeys is the keyset's envelope-role keys for the verifier. The
+// keyset already passed VerifyKeyset, so a refusal here trusts nothing.
+func envelopeKeys(ks *trustdoc.Keyset) *envelope.KeySet {
+	var keys []envelope.TrustedKey
+	for _, k := range ks.EnvelopeKeys() {
+		keys = append(keys, envelope.TrustedKey{PublicKey: k.PublicKey, NotBefore: k.NotBefore, NotAfter: k.NotAfter})
+	}
+	set, err := envelope.NewKeySet(keys...)
+	if err != nil {
+		slog.Error("envelope keys refused; no envelope is trusted", "err", err)
+		return nil
+	}
+	return set
+}
+
+// openStore opens the store once the R34a lock is held, and again after a
+// failure (a reload retries), then prunes it (§4.4.7, at start).
+func (s *Service) openStore() {
+	if s.db != nil {
+		return
+	}
+	db, err := store.Open(s.p, s.paths.Store)
+	if err != nil {
+		slog.Error("executor store unavailable; every envelope is rejected", "err", err)
+		return
+	}
+	s.db, s.pruned = db, 0
+	s.pruneIfDue()
 }
 
 // lockState takes the R34a lock if it is not held yet.

@@ -268,6 +268,7 @@ var sizeLimitedMessages = map[protoreflect.FullName]bool{
 	// IPC reply wrappers (V5, executor-ipc §4.5, issue #76): MAX_REPLY_BYTES.
 	"warden.v1.StatusReply":       true,
 	"warden.v1.TrustInstallReply": true,
+	"warden.v1.ExecuteReply":      true, // reply type 0x82 (issue #77)
 }
 
 // requiredFields is the exact list of §4.10.1 for option 50012.

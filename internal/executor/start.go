@@ -16,6 +16,7 @@ type Paths struct {
 	ServerID, RootKey, Keyset     string
 	Catalog, Manifest, TrustState string
 	TrustLock, ControlPlaneCA     string
+	Store                         string
 }
 
 // DefaultPaths returns the production locations. It is a function over
@@ -33,6 +34,7 @@ func DefaultPaths() Paths {
 		TrustState:     "/var/lib/warden-executor/trust-state",
 		TrustLock:      "/var/lib/warden-executor/trust-state.lock",
 		ControlPlaneCA: "/etc/warden-agent/controlplane-ca.pem",
+		Store:          "/var/lib/warden-executor/envelopes",
 	}
 }
 

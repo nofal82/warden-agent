@@ -26,6 +26,13 @@ const (
 type Rejection struct {
 	Code  Code
 	Check int
+	// BodySHA256 is the SHA-256 of the outer body field, set once the
+	// outer parse passed (check 3 on; executor-ipc R32). It is a hash, so
+	// it carries no envelope content.
+	BodySHA256 []byte
+	// ActionID is set once the signed body passed check 5 (check 6 on). It
+	// is never printed by Error.
+	ActionID string
 }
 
 func (r *Rejection) Error() string {

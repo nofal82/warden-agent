@@ -33,6 +33,7 @@ import (
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
+	"github.com/nofal82/warden-agent/internal/executor/primitives"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
@@ -181,6 +182,7 @@ type trustFix struct {
 	ks      *trustdoc.Keyset
 	cat     *trustdoc.VerifiedCatalog
 	clock   func() time.Time
+	prims   primitives.Set // the registry given to NewService (#77)
 }
 
 func mkdirMode(t *testing.T, path string, mode fs.FileMode) {
@@ -229,6 +231,7 @@ func newTrustFix(t *testing.T) *trustFix {
 			TrustState:     filepath.Join(lib, "trust-state"),
 			TrustLock:      filepath.Join(lib, "trust-state.lock"),
 			ControlPlaneCA: filepath.Join(agentEtc, "controlplane-ca.pem"),
+			Store:          filepath.Join(lib, "envelopes"),
 		},
 		root:  newEd(t),
 		env:   newEd(t),
@@ -440,7 +443,7 @@ func (fx *trustFix) service() *Service {
 
 func (fx *trustFix) serviceWith(st *State) *Service {
 	fx.t.Helper()
-	s := NewService(fx.p, fx.paths, st, fx.clock)
+	s := NewService(fx.p, fx.paths, st, fx.clock, fx.prims)
 	if s == nil {
 		fx.t.Fatal("NewService returned nil")
 	}
