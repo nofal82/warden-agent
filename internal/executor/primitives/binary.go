@@ -76,7 +76,9 @@ func (b Binary) Run(ctx context.Context, args ...string) (Output, error) {
 // trusted is R8: a regular ELF file (no #! script) owned by Owner and not
 // group- or other-writable, under directories owned by root or Owner that
 // are not group- or other-writable. The path is never followed through a
-// symlink.
+// symlink. exec then starts the same path: replacing the file in between
+// needs root (or Owner) write access to it or its directories, which this
+// check has just shown nobody else has.
 func (b Binary) trusted() error {
 	if !filepath.IsAbs(b.Path) {
 		return ErrUntrusted

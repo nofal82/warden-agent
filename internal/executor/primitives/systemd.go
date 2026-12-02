@@ -116,7 +116,9 @@ func (r Refusal) String() string {
 
 // Resolve is §4.2.1 steps 1–3 with R6 and R6a for an act primitive.
 func Resolve(u Unit, sc Scope) Refusal {
-	if u.LoadState != "loaded" || strings.HasPrefix(u.UnitFileState, "masked") || !strings.HasSuffix(u.ID, ".service") {
+	// The canonical Id is matched against the §4.2 pattern again: it is
+	// what P11 passes to `systemctl restart`.
+	if u.LoadState != "loaded" || strings.HasPrefix(u.UnitFileState, "masked") || !unitRE.MatchString(u.ID) || strings.Contains(u.ID, "..") {
 		return TargetNotFound
 	}
 	names := append([]string{u.ID}, u.Names...)

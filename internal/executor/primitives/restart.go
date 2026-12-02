@@ -57,10 +57,10 @@ func (p serviceRestart) Run(ctx context.Context, r *wardenv1.TypedRequest, sc Sc
 	if res := ran(out, err); res != nil {
 		return res
 	}
-	after, res := p.show(ctx, before.ID)
-	if res != nil {
-		return res
-	}
+	// The restart exited 0, so the action succeeded; a failed status read
+	// after it only leaves `after` absent, never a FAILED that counts
+	// toward the R42 freeze.
+	after, _ := p.show(ctx, before.ID)
 	return &wardenv1.PrimitiveResult{Status: wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_SUCCEEDED, ExitStatus: new(int32),
 		OutputTruncated: out.Truncated, Result: &wardenv1.TypedResult{Result: &wardenv1.TypedResult_ServiceRestart{
 			ServiceRestart: &wardenv1.ServiceRestartResult{Before: before.Status, After: after.Status}}}}

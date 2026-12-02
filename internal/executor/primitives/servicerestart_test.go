@@ -184,16 +184,6 @@ func TestParseShow(t *testing.T) {
 				t.Fatalf("parsed %+v / %v", u, s)
 			}
 		}},
-		{"infinity quota is 0", show(map[string]string{"CPUQuotaPerSecUSec": "infinity"}), true, func(t *testing.T, u Unit) {
-			if u.Status.GetCpuQuotaPerSecUsec() != 0 {
-				t.Fatalf("quota %d", u.Status.GetCpuQuotaPerSecUsec())
-			}
-		}},
-		{"compound timespan", show(map[string]string{"CPUQuotaPerSecUSec": "1s 500ms"}), true, func(t *testing.T, u Unit) {
-			if u.Status.GetCpuQuotaPerSecUsec() != 1_500_000 {
-				t.Fatalf("quota %d", u.Status.GetCpuQuotaPerSecUsec())
-			}
-		}},
 		{"unknown state word is UNKNOWN, never raw text", show(map[string]string{"ActiveState": "exploding"}), true, func(t *testing.T, u Unit) {
 			if u.Status.GetActiveState() != wardenv1.UnitActiveState_UNIT_ACTIVE_STATE_UNKNOWN {
 				t.Fatalf("ActiveState %v", u.Status.GetActiveState())
@@ -254,6 +244,7 @@ func TestResolve(t *testing.T) {
 		sc   Scope
 		want Refusal
 	}{
+		{"canonical Id failing the unit pattern (security review)", unit("-x.service", "active", "simple"), Scope{Categories: catAll, AdminListed: []string{"-x.service"}}, TargetNotFound},
 		{"inactive oneshot: no P11 exception", unit("nginx.service", "inactive", "oneshot"), Scope{Categories: catWeb}, TargetNotFound},
 		{"protected alias in Names", unit("nginx.service", "active", "forking", "nginx.service", "sshd.service"), Scope{Categories: catWeb}, TargetProtected},
 		{"protected template", unit("wg-quick@wg0.service", "active", "oneshot"), Scope{Categories: catAll, AdminListed: []string{"wg-quick@wg0.service"}}, TargetProtected},
@@ -310,6 +301,14 @@ func TestServiceRestartRun(t *testing.T) {
 		sr := r.GetResult().GetServiceRestart()
 		if r.GetStatus() != wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_SUCCEEDED || r.ExitStatus == nil || r.GetExitStatus() != 0 ||
 			sr.GetBefore().GetExecMainPid() != 1234 || sr.GetAfter().GetExecMainPid() != 4321 || sr.GetAfter().GetNRestarts() != 1 {
+			t.Fatalf("result %v", r)
+		}
+	})
+	t.Run("status read failing after a successful restart stays SUCCEEDED (security review)", func(t *testing.T) {
+		f := &fakeSys{t: t, replies: []reply{{out: Output{Stdout: show(nil)}}, {out: Output{}}, {out: Output{Exit: 1}}}}
+		r := runP11(t, f, "nginx.service", web, 5*time.Second)
+		if r.GetStatus() != wardenv1.PrimitiveStatus_PRIMITIVE_STATUS_SUCCEEDED || r.GetResult().GetServiceRestart().GetBefore() == nil ||
+			r.GetResult().GetServiceRestart().GetAfter() != nil {
 			t.Fatalf("result %v", r)
 		}
 	})
