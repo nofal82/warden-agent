@@ -39,12 +39,14 @@ executor-net: ## executor-ipc AC2a: executor has no network deps, dials, resolve
 	python3 .github/scripts/test_check_executor_net.py
 	python3 .github/scripts/check_executor_net.py
 
-executor-lines: ## Decision 0014 gate 4: executor at most 3,300 non-test, non-generated lines
+executor-lines: ## Decision 0014 gate 4: executor at most 3,300 and the 4.4 store at most 700 non-test, non-generated lines
 	python3 .github/scripts/test_check_executor_lines.py
 	python3 .github/scripts/check_executor_lines.py
+	python3 .github/scripts/check_executor_lines.py --store
 
-executor-cover: ## Decision 0014 gate 4: executor coverage >= 90% (exact -coverpkg command)
+executor-cover: ## Decision 0014 gate 4: executor and 4.4 store coverage each >= 90% (exact -coverpkg commands)
 	python3 .github/scripts/executor_coverage_gate.py
+	python3 .github/scripts/executor_coverage_gate.py --store
 
 HAS_EXECUTOR := $(shell git ls-files 'cmd/warden-executor/*.go' 2>/dev/null | head -n 1)
 

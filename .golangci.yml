@@ -29,6 +29,7 @@ linters:
           files:
             - "**/internal/executor/**"
             - "**/cmd/warden-executor/**"
+            - "**/internal/executorstore/**"
           # executor-ipc R2a: "net" itself is allowed for the two Unix-domain
           # listeners only; dials, resolvers and extra listeners are caught by
           # .github/scripts/check_executor_net.py (make executor-net).

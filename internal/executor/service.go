@@ -15,7 +15,7 @@ import (
 	"github.com/nofal82/warden-agent/internal/executor/primitives"
 	"github.com/nofal82/warden-agent/internal/executor/resultkey"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
-	"github.com/nofal82/warden-agent/internal/executor/store"
+	"github.com/nofal82/warden-agent/internal/executorstore"
 )
 
 // BinaryVersion is the running executor's compiled-in version (executor-ipc

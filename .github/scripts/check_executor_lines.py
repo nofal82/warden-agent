@@ -13,7 +13,12 @@ internal/executor/ and cmd/warden-executor/, and fails when the total is above
 The shared strict decoder and warden-dbhelper live outside these trees, so
 they are not counted (CLAUDE.md). A tree that does not exist yet counts 0.
 
+With --store, the same count runs over internal/executorstore/ (the
+action-envelope section 4.4 store) with its own ceiling of 700: a
+separately counted shared component (Go reviewer, 2026-12-01, round 5).
+
 Usage: python3 .github/scripts/check_executor_lines.py [--root DIR] [--max N]
+       [--store]
 """
 import argparse
 import os
@@ -23,6 +28,9 @@ import sys
 TREES = ("internal/executor", "cmd/warden-executor")
 # M2 executor ceiling 3,300: Go reviewer ruling dated 2026-12-01.
 CEILING = 3300
+# The section 4.4 store: Go reviewer, 2026-12-01, round 5.
+STORE_TREES = ("internal/executorstore",)
+STORE_CEILING = 700
 GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.$")
 PACKAGE = re.compile(r"^package\s")
 
@@ -36,9 +44,9 @@ def is_generated(lines):
     return False
 
 
-def count(root):
+def count(root, trees=TREES):
     total, per_file = 0, []
-    for tree in TREES:
+    for tree in trees:
         base = os.path.join(root, tree)
         if not os.path.isdir(base):
             continue
@@ -62,10 +70,14 @@ def count(root):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".")
-    ap.add_argument("--max", type=int, default=CEILING)
+    ap.add_argument("--max", type=int)
+    ap.add_argument("--store", action="store_true")
     args = ap.parse_args(argv)
+    trees = STORE_TREES if args.store else TREES
+    if args.max is None:
+        args.max = STORE_CEILING if args.store else CEILING
     try:
-        total, per_file = count(args.root)
+        total, per_file = count(args.root, trees)
     except (OSError, UnicodeDecodeError, ValueError) as err:
         print(f"check_executor_lines: error: {err}")
         return 1

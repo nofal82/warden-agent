@@ -96,6 +96,7 @@ jobs:
         run: |
           python3 .github/scripts/test_check_executor_lines.py
           python3 .github/scripts/check_executor_lines.py
+          python3 .github/scripts/check_executor_lines.py --store
       - name: Install tools
         if: steps.pkgs.outputs.present == 'true'
         run: |
@@ -137,6 +138,9 @@ jobs:
       - name: Executor coverage gate (decision 0014 gate 4, exact -coverpkg command)
         if: steps.pkgs.outputs.present == 'true'
         run: python3 .github/scripts/executor_coverage_gate.py
+      - name: Store coverage gate (Go reviewer round 5, exact -coverpkg command)
+        if: steps.pkgs.outputs.present == 'true'
+        run: python3 .github/scripts/executor_coverage_gate.py --store
       - name: Release executor has no test hook
         if: steps.pkgs.outputs.present == 'true'
         env:

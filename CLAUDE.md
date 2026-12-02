@@ -176,6 +176,10 @@ For these PRs:
   separately). Reviewability is kept by a clear module split and at least
   90% coverage. If a change would grow it a lot, stop and propose a
   design change.
+- internal/executorstore (the section 4.4 store) is a separately counted
+  shared component: ceiling 700, its own >= 90% gate (Go reviewer,
+  2026-12-01, round 5); no further code leaves the counted trees in M2
+  without a ruling.
 
 ## Action envelope (every action)
 
