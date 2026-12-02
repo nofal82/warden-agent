@@ -469,3 +469,42 @@ func TestDefault(t *testing.T) {
 		t.Fatalf("Default() = %v", set)
 	}
 }
+
+// labLines is real lab output, one property per line, in systemd's own
+// order (not the requested order).
+func labLines(s string) []byte { return []byte(strings.ReplaceAll(s, " ", "\n") + "\n") }
+
+// TestParseShowLabGolden: the 14-property show output captured on the lab
+// servers (Ubuntu 22.04 nginx; Rocky 8.10, systemd 239, httpd) parses in
+// systemd's order, with CPUQuotaPerSecUSec=infinity read as 0 (no limit).
+func TestParseShowLabGolden(t *testing.T) {
+	cases := []struct {
+		name, out, id string
+		pid           uint32
+		mono          uint64
+	}{
+		{"lab-ubuntu nginx", "Type=forking Result=success NRestarts=0 ExecMainPID=53023 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=nginx.service Names=nginx.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=389936522242 CanReload=yes",
+			"nginx.service", 53023, 389936522242},
+		{"lab-rocky httpd", "Type=notify Result=success NRestarts=0 ExecMainPID=785 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=httpd.service Names=httpd.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=11077646 CanReload=yes",
+			"httpd.service", 785, 11077646},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, err := ParseShow(labLines(c.out))
+			if err != nil {
+				t.Fatalf("ParseShow: %v", err)
+			}
+			s := u.Status
+			if u.ID != c.id || !slices.Equal(u.Names, []string{c.id}) || u.LoadState != "loaded" || u.UnitFileState != "enabled" ||
+				s.GetActiveState() != wardenv1.UnitActiveState_UNIT_ACTIVE_STATE_ACTIVE ||
+				s.GetSubState() != wardenv1.ServiceSubState_SERVICE_SUB_STATE_RUNNING ||
+				s.GetResult() != wardenv1.ServiceRunResult_SERVICE_RUN_RESULT_SUCCESS || s.GetExecMainPid() != c.pid ||
+				s.GetActiveEnterTimestampMonotonic() != c.mono || !s.GetCanReload() || s.GetCpuQuotaPerSecUsec() != 0 {
+				t.Fatalf("parsed %+v / %v", u, s)
+			}
+			if Resolve(u, Scope{Categories: catWeb}) != Allowed {
+				t.Fatal("lab unit refused under WEB")
+			}
+		})
+	}
+}
