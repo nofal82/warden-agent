@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
@@ -100,7 +99,9 @@ type Config struct {
 type Client struct {
 	dir, name string
 	keyID     []byte
-	execMu    sync.Mutex
+	// execSlot holds the one EXECUTE in flight (R47); a waiter gives up
+	// when its context ends.
+	execSlot chan struct{}
 
 	// Seams set only by tests (export_test.go).
 	ownerUID uint32
@@ -113,7 +114,7 @@ type Client struct {
 
 // New returns a Client. A BindingKey that is not 32 bytes is refused.
 func New(cfg Config) (*Client, error) {
-	c := &Client{dir: cfg.Dir, name: cfg.Name, now: time.Now, sleep: sleepCtx}
+	c := &Client{dir: cfg.Dir, name: cfg.Name, now: time.Now, sleep: sleepCtx, execSlot: make(chan struct{}, 1)}
 	if c.dir == "" {
 		c.dir = SocketDir
 	}
@@ -146,8 +147,12 @@ func (c *Client) Execute(ctx context.Context, signedEnvelope []byte) (Reply, err
 	if err := checkLen(signedEnvelope, MaxEnvelopeBytes); err != nil {
 		return Reply{}, err
 	}
-	c.execMu.Lock()
-	defer c.execMu.Unlock()
+	select {
+	case c.execSlot <- struct{}{}:
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
+	defer func() { <-c.execSlot }()
 	return c.roundTrip(ctx, TypeExecute, signedEnvelope, c.timeouts.execute)
 }
 
@@ -172,7 +177,8 @@ func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop t
 		if err == nil && !retryable(r) {
 			return r, nil
 		}
-		if err := c.sleep(ctx, wait); err != nil {
+		// The last wait ends at stop, so "not delivered" is not late.
+		if err := c.sleep(ctx, min(wait, stop.Sub(c.now()))); err != nil {
 			return Reply{}, err
 		}
 	}

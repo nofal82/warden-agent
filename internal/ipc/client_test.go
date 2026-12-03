@@ -405,3 +405,22 @@ func TestExecuteOneAtATime(t *testing.T) {
 		t.Fatalf("executor saw %d EXECUTE requests at once, want 1", n)
 	}
 }
+
+// R47: a caller waiting for the EXECUTE slot gives up when its context
+// ends, instead of waiting out the request in flight.
+func TestExecuteSlotHonoursContext(t *testing.T) {
+	t.Parallel()
+	f := newFake(t, delayed(validExecuteFrame(t), 500*time.Millisecond))
+	c := client(t, f.dir)
+	done := make(chan error, 1)
+	go func() { _, err := c.Execute(contextFor(), fakeEnvelope(64)); done <- err }()
+	time.Sleep(100 * time.Millisecond) // the first request holds the slot
+	ctx, cancel := context.WithTimeout(contextFor(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := c.Execute(ctx, fakeEnvelope(64)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second Execute = %v, want the context's error", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("first Execute: %v", err)
+	}
+}

@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -13,6 +14,7 @@ type Monitor struct {
 	c          *Client
 	outboxFull func() bool
 	ok         atomic.Bool
+	mu         sync.Mutex // one STATUS at a time, so results land in order
 	onReply    func(Reply)
 	interval   time.Duration // StatusInterval; tests shorten it
 }
@@ -61,6 +63,8 @@ func (m *Monitor) full() bool { return m.outboxFull != nil && m.outboxFull() }
 
 // status is one STATUS: a refusal is no valid status reply (R46).
 func (m *Monitor) status(ctx context.Context, challenge []byte) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	r, err := m.c.Status(ctx, challenge)
 	ok := err == nil && r.Type != ReplyRefusal
 	m.ok.Store(ok)
