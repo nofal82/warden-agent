@@ -19,7 +19,7 @@ func TestFakeExecutorSelfCheck(t *testing.T) {
 	t.Parallel()
 	want := validStatusFrame(t)
 	f := newFake(t, write(want))
-	conn, err := net.DialTimeout("unix", filepath.Join(f.dir, ipc.AgentSocket), time.Second)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "unix", filepath.Join(f.dir, ipc.AgentSocket))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

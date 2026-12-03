@@ -106,14 +106,15 @@ func TestR5ConnectPathIsProcSelfFD(t *testing.T) {
 func TestR15ReplyHeader(t *testing.T) {
 	t.Parallel()
 	good := statusSignedPayload(t, testKeyID)
+	n := uint32(len(good)) //nolint:gosec // a few hundred bytes
 	cases := []struct {
 		name  string
 		typ   ipc.Type
 		reply step
 		ok    bool
 	}{
-		{"wrong version", ipc.TypeStatus, write(append(header(2, 0x81, 0, uint32(len(good))), good...)), false},
-		{"non-zero reserved", ipc.TypeStatus, write(append(header(1, 0x81, 1, uint32(len(good))), good...)), false},
+		{"wrong version", ipc.TypeStatus, write(append(header(2, 0x81, 0, n), good...)), false},
+		{"non-zero reserved", ipc.TypeStatus, write(append(header(1, 0x81, 1, n), good...)), false},
 		{"execute reply type to STATUS", ipc.TypeStatus, write(frame(0x82, executePayload(t, testKeyID))), false},
 		{"truncated payload", ipc.TypeStatus, write(validStatusFrame(t)[:8+len(good)/2]), false},
 		{"extra bytes after payload are ignored", ipc.TypeStatus, write(append(validStatusFrame(t), 0xde, 0xad, 0xbe, 0xef)), true},

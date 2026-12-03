@@ -29,12 +29,43 @@ func (m *Monitor) Available() bool { return m.ok.Load() }
 
 // Start sends the STATUS at agent start (R47; sent even when the outbox
 // is full) and returns whether it succeeded.
-func (m *Monitor) Start(ctx context.Context) bool { return false }
+func (m *Monitor) Start(ctx context.Context) bool { return m.status(ctx, nil) }
 
 // Request sends a STATUS the control plane asked for, with its
 // challenge. It sends nothing while the outbox is full (R47).
-func (m *Monitor) Request(ctx context.Context, challenge []byte) bool { return false }
+func (m *Monitor) Request(ctx context.Context, challenge []byte) bool {
+	if m.full() {
+		return false
+	}
+	return m.status(ctx, challenge)
+}
 
-// Run sends STATUS every StatusInterval until ctx is done, skipping a
-// tick while the outbox is full (R47).
-func (m *Monitor) Run(ctx context.Context) {}
+// Run sends STATUS every interval until ctx is done, skipping a tick
+// while the outbox is full (R47).
+func (m *Monitor) Run(ctx context.Context) {
+	t := time.NewTicker(m.interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !m.full() {
+				m.status(ctx, nil)
+			}
+		}
+	}
+}
+
+func (m *Monitor) full() bool { return m.outboxFull != nil && m.outboxFull() }
+
+// status is one STATUS: a refusal is no valid status reply (R46).
+func (m *Monitor) status(ctx context.Context, challenge []byte) bool {
+	r, err := m.c.Status(ctx, challenge)
+	ok := err == nil && r.Type != ReplyRefusal
+	m.ok.Store(ok)
+	if ok && m.onReply != nil {
+		m.onReply(r)
+	}
+	return ok
+}

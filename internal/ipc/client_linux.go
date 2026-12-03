@@ -2,7 +2,11 @@ package ipc
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -109,30 +113,140 @@ type Client struct {
 
 // New returns a Client. A BindingKey that is not 32 bytes is refused.
 func New(cfg Config) (*Client, error) {
-	return nil, errors.New("ipc: not implemented")
+	c := &Client{dir: cfg.Dir, name: cfg.Name, now: time.Now, sleep: sleepCtx}
+	if c.dir == "" {
+		c.dir = SocketDir
+	}
+	if c.name == "" {
+		c.name = AgentSocket
+	}
+	if cfg.BindingKey != nil {
+		if len(cfg.BindingKey) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("ipc: binding key of %d bytes", len(cfg.BindingKey))
+		}
+		sum := sha256.Sum256(cfg.BindingKey)
+		c.keyID = sum[:]
+	}
+	c.timeouts.connect, c.timeouts.status = ConnectTimeout, StatusReplyTimeout
+	c.timeouts.trust, c.timeouts.execute = TrustReplyTimeout, ExecuteReplyTimeout
+	return c, nil
 }
 
 // Status sends STATUS with an optional 32-byte challenge (R35, R47).
 func (c *Client) Status(ctx context.Context, challenge []byte) (Reply, error) {
-	return Reply{}, ErrUnavailable
+	if challenge != nil && len(challenge) != ChallengeBytes {
+		return Reply{}, fmt.Errorf("%w: challenge of %d bytes", ErrRequest, len(challenge))
+	}
+	return c.roundTrip(ctx, TypeStatus, challenge, c.timeouts.status)
 }
 
 // Execute sends one EXECUTE with the SignedEnvelope bytes unchanged
 // (R18) and returns its reply.
 func (c *Client) Execute(ctx context.Context, signedEnvelope []byte) (Reply, error) {
-	return Reply{}, ErrUnavailable
+	if err := checkLen(signedEnvelope, MaxEnvelopeBytes); err != nil {
+		return Reply{}, err
+	}
+	c.execMu.Lock()
+	defer c.execMu.Unlock()
+	return c.roundTrip(ctx, TypeExecute, signedEnvelope, c.timeouts.execute)
 }
 
 // ExecuteUntil sends EXECUTE and re-sends the same bytes after BUSY,
 // THROTTLED, SHUTTING_DOWN, a failed connection or a missing reply, with
 // backoff from RetryFirst doubling to RetryMax, until stop (expires_at +
 // MAX_SKEW by the agent's clock); then it returns ErrNotDelivered (R47).
+// A re-send is safe: the executor's idempotency record decides
+// (action-envelope R22).
 func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop time.Time) (Reply, error) {
-	return Reply{}, ErrNotDelivered
+	if err := checkLen(signedEnvelope, MaxEnvelopeBytes); err != nil {
+		return Reply{}, err
+	}
+	for wait := RetryFirst; ; wait = min(2*wait, RetryMax) {
+		if !c.now().Before(stop) {
+			return Reply{}, ErrNotDelivered
+		}
+		r, err := c.Execute(ctx, signedEnvelope)
+		if ctx.Err() != nil {
+			return Reply{}, ctx.Err()
+		}
+		if err == nil && !retryable(r) {
+			return r, nil
+		}
+		if err := c.sleep(ctx, wait); err != nil {
+			return Reply{}, err
+		}
+	}
+}
+
+// retryable: the refusals R47 allows a re-send after.
+func retryable(r Reply) bool {
+	switch r.Refusal {
+	case wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_BUSY,
+		wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_THROTTLED,
+		wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_SHUTTING_DOWN:
+		return true
+	}
+	return false
 }
 
 // InstallManifest sends INSTALL_MANIFEST with the SignedDocument bytes
 // unchanged (R19).
 func (c *Client) InstallManifest(ctx context.Context, doc []byte) (Reply, error) {
-	return Reply{}, ErrUnavailable
+	if err := checkLen(doc, MaxManifestBytes); err != nil {
+		return Reply{}, err
+	}
+	return c.roundTrip(ctx, TypeInstallManifest, doc, c.timeouts.trust)
+}
+
+func checkLen(b []byte, limit int) error {
+	if len(b) == 0 || len(b) > limit {
+		return fmt.Errorf("%w: %d bytes", ErrRequest, len(b))
+	}
+	return nil
+}
+
+// roundTrip is one connection: R5 checks, one frame out, one reply in
+// (R7), all within timeout from connect (§7).
+func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout time.Duration) (Reply, error) {
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return Reply{}, err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+	if _, err := conn.Write(frame(t, payload)); err != nil {
+		return Reply{}, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
+	}
+	var h [headerLen]byte
+	if _, err := io.ReadFull(conn, h[:]); err != nil {
+		return Reply{}, fmt.Errorf("%w: reply header: %w", ErrUnavailable, err)
+	}
+	rt, n, err := checkHeader(h, t)
+	if err != nil {
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(conn, b); err != nil {
+		return Reply{}, fmt.Errorf("%w: reply payload: %w", ErrUnavailable, err)
+	}
+	r, err := c.decodeReply(t, rt, b)
+	if err != nil {
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return r, nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }

@@ -6,14 +6,17 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"time"
 
 	agentapiv1 "github.com/nofal82/warden-agent/api/proto/warden/agentapi/v1"
 	"github.com/nofal82/warden-agent/internal/agent/controlplane"
 	"github.com/nofal82/warden-agent/internal/agent/outbox"
 	"github.com/nofal82/warden-agent/internal/identity"
+	"github.com/nofal82/warden-agent/internal/ipc"
 )
 
 var (
@@ -63,6 +66,13 @@ type Deps struct {
 	// reported and the agent runs without telemetry: a collection fault
 	// never stops signed or structural traffic.
 	StartLogs func(ctx context.Context, serverID, instanceID string, log *slog.Logger) (Telemetry, error)
+	// Executor sends the STATUS at start (executor-ipc R47), keeps the
+	// periodic STATUS running until ctx is done, and returns the R46
+	// availability for health. bindingKey is the result public key of the
+	// executor binding file, nil when the file is absent (R5a); outboxFull
+	// is the OUTBOX_FULL condition (agent-api R33). nil means the executor
+	// is always reported unavailable.
+	Executor func(ctx context.Context, bindingKey []byte, outboxFull func() bool, log *slog.Logger) func() bool
 	// Log receives local reports; nil discards (Main sets its logger).
 	Log *slog.Logger
 }
@@ -85,6 +95,10 @@ const AgentVersion = "0.1.0-m1"
 // (removed only after the first handshake). Otherwise a missing watermark
 // stops the agent (R29: message_seq must never restart).
 func Serve(ctx context.Context, deps Deps) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the status requests and log collection
+	var ob atomic.Pointer[controlplane.Outbox]
+	executorAvailable := startExecutor(ctx, deps, &ob)
 	st, err := start(ctx, deps)
 	if err != nil {
 		return err
@@ -93,13 +107,12 @@ func Serve(ctx context.Context, deps Deps) error {
 	if err != nil {
 		return fmt.Errorf("agent: instance ID: %w", err)
 	}
-	ob, err := openOutbox(deps, st.firstWatermark)
+	box, err := openOutbox(deps, st.firstWatermark)
 	if err != nil {
 		return err
 	}
+	ob.Store(&box)
 	tf, id, d := st.tf, st.id, st.dir
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // stops log collection when the stream loop ends
 	var tel Telemetry
 	if deps.StartLogs != nil {
 		t, err := deps.StartLogs(ctx, tf.ServerID, inst, logger(deps.Log))
@@ -118,11 +131,10 @@ func Serve(ctx context.Context, deps Deps) error {
 		ServerID:     tf.ServerID,
 		InstanceID:   inst,
 		AgentVersion: AgentVersion,
-		// M1 sends no status request, so the executor's state is unknown:
-		// reported as unavailable (R10, R39), never as available.
-		ExecutorAvailable: func() bool { return false },
+		// executor-ipc R46: unavailable unless the last STATUS succeeded.
+		ExecutorAvailable: executorAvailable,
 		CAFileSHA256:      caHashes(tf.ControlPlaneCAs),
-		Outbox:            ob,
+		Outbox:            box,
 		Telemetry:         tel.Source,
 		TelemetryStats:    tel.Stats,
 		RedactDrops:       tel.Drops,
@@ -145,6 +157,49 @@ func openOutbox(deps Deps, firstWatermark bool) (controlplane.Outbox, error) {
 		return nil, fmt.Errorf("agent: outbox: %w", err)
 	}
 	return ob, nil
+}
+
+// startExecutor reads the executor binding file and starts the STATUS
+// requests (executor-ipc R47) before any connection to the control plane.
+// A binding file that exists but is invalid leaves the executor reported
+// unavailable: the R5a key comparison cannot be made, so no reply is
+// trusted for health.
+func startExecutor(ctx context.Context, deps Deps, ob *atomic.Pointer[controlplane.Outbox]) func() bool {
+	unavailable := func() bool { return false }
+	if deps.Executor == nil || deps.LoadBinding == nil {
+		return unavailable
+	}
+	var key []byte
+	b, err := deps.LoadBinding()
+	switch {
+	case err == nil:
+		key = b.PublicKey[:]
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		logger(deps.Log).Error("agent: executor binding file unusable; executor reported unavailable", "error", err.Error())
+		return unavailable
+	}
+	full := func() bool {
+		o := ob.Load()
+		return o != nil && (*o).Stats().Condition == outbox.ConditionFull
+	}
+	return deps.Executor(ctx, key, full, logger(deps.Log))
+}
+
+// executorHealth is the production Executor step: an IPC client on the
+// agent socket and its status Monitor.
+func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log *slog.Logger) func() bool {
+	c, err := ipc.New(ipc.Config{BindingKey: key})
+	if err != nil {
+		log.Error("agent: executor client", "error", err.Error())
+		return func() bool { return false }
+	}
+	m := ipc.NewMonitor(c, outboxFull, nil)
+	if !m.Start(ctx) {
+		log.Warn("agent: executor unavailable at start")
+	}
+	go m.Run(ctx)
+	return m.Available
 }
 
 // caHashes is R40: the SHA-256 of each certificate in controlplane-ca.pem,
@@ -193,6 +248,7 @@ func DefaultDeps(trust TrustFunc) Deps {
 		CreateOutbox: func() error { return outbox.Create(OutboxDir) },
 		Connect:      connect,
 		StartLogs:    startLogs,
+		Executor:     executorHealth,
 	}
 }
 
