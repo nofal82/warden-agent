@@ -397,6 +397,15 @@ func checkFile(seq uint64, b []byte) error {
 	if len(b) == 0 || len(b) > limit {
 		return errors.New("size out of range")
 	}
+	// agent-api R32a: message_seq is read with the strict wire scanner
+	// before anything else is decoded.
+	got, err := agentapiv1.ReadMessageSeq(b)
+	if err != nil {
+		return errors.New("message_seq unreadable")
+	}
+	if got != seq {
+		return errors.New("message_seq does not match the file name")
+	}
 	var m agentapiv1.OutboxMessage
 	if err := agentapiv1.StrictUnmarshal(b, &m); err != nil {
 		return errors.New("fails the strict decoder")
@@ -407,22 +416,47 @@ func checkFile(seq uint64, b []byte) error {
 	if err := agentapiv1.CheckDeclared(&m); err != nil {
 		return errors.New("undeclared enum value or missing required field")
 	}
-	if m.GetMessageSeq() != seq {
-		return errors.New("message_seq does not match the file name")
-	}
 	if m.GetPayload().GetPayload() == nil {
 		return errors.New("no payload")
 	}
 	return nil
 }
 
-// kindOf names the payload member for local logs; b has passed checkFile.
+// kindOf names the payload member for local logs; b has passed checkFile,
+// so it is not decoded a second time: the member is read with the R11
+// peek from the payload's first field key.
 func kindOf(b []byte) string {
-	var m agentapiv1.OutboxMessage
-	if agentapiv1.StrictUnmarshal(b, &m) != nil {
+	md := (&agentapiv1.OutboxPayload{}).ProtoReflect().Descriptor()
+	num, err := agentapiv1.PeekMember(payloadField(b), md)
+	if err != nil {
 		return "unknown"
 	}
-	return payloadKind(m.GetPayload())
+	return string(md.Fields().ByNumber(num).Name())
+}
+
+// payloadField returns the value of OutboxMessage field 2 (payload), or
+// nil when the bytes are malformed or it is absent.
+func payloadField(b []byte) []byte {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil
+		}
+		b = b[n:]
+		if num == 2 && typ == protowire.BytesType {
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil
+			}
+			return v
+		}
+		m := protowire.ConsumeFieldValue(num, typ, b)
+		if m < 0 {
+			return nil
+		}
+		b = b[m:]
+	}
+	return nil
 }
 
 func payloadKind(p *agentapiv1.OutboxPayload) string {
