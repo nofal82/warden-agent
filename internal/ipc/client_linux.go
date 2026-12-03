@@ -92,6 +92,11 @@ type Config struct {
 	// binding file (agent-identity §4.7), or nil when the file is absent.
 	// When set, a signed reply with another key_id is no reply (R5a).
 	BindingKey []byte
+	// OnSent, if not nil, is called once the request frame has been
+	// written (the request is outstanding, agent-api R31), and the function
+	// it returns receives the outcome: every reply that passed R5, R5a, R6
+	// and R15, refusals included, or the error. It must not block.
+	OnSent func(t Type) func(Reply, error)
 }
 
 // Client sends requests on the agent socket. It is safe for concurrent
@@ -99,6 +104,7 @@ type Config struct {
 type Client struct {
 	dir, name string
 	keyID     []byte
+	onSent    func(t Type) func(Reply, error)
 	// execSlot holds the one EXECUTE in flight (R47); a waiter gives up
 	// when its context ends.
 	execSlot chan struct{}
@@ -159,7 +165,9 @@ func (c *Client) Execute(ctx context.Context, signedEnvelope []byte) (Reply, err
 // ExecuteUntil sends EXECUTE and re-sends the same bytes after BUSY,
 // THROTTLED, SHUTTING_DOWN, a failed connection or a missing reply, with
 // backoff from RetryFirst doubling to RetryMax, until stop (expires_at +
-// MAX_SKEW by the agent's clock); then it returns ErrNotDelivered (R47).
+// MAX_SKEW by the agent's clock); then it returns ErrNotDelivered (R47)
+// with the last refusal received, if any, for the advisory report
+// (agent-api §4.6 EnvelopeAdvisory.last_ipc_refusal).
 // A re-send is safe: the executor's idempotency record decides
 // (action-envelope R22).
 func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop time.Time) (Reply, error) {

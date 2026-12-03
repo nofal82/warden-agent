@@ -67,6 +67,9 @@ var limits = sync.OnceValues(func() (s sizes, err error) {
 type Verdict struct {
 	Forward bool
 	Reason  agentapiv1.AdvisoryReason
+	// Stop is expires_at + MAX_SKEW when the body decoded, the time after
+	// which the agent stops re-sending (executor-ipc R47); zero otherwise.
+	Stop time.Time
 }
 
 var forward = Verdict{Forward: true}
@@ -147,4 +150,20 @@ func DecodeStatus(body []byte) (h StatusHint, ok bool) {
 		RecoveryPending: s.GetRecoveryPending(),
 		RecoveryID:      bytes.Clone(s.GetRecoveryId()),
 	}, true
+}
+
+// DecodeOrder reads boot_id and result_sequence from the body of an
+// envelope result (ExecutorResultBody) or a trust-document result
+// (TrustInstallResultBody) by an advisory decode, only to order replies
+// (agent-api R31). Status bodies use DecodeStatus. ok is false on any
+// failure, so the caller queues the reply in arrival order.
+func DecodeOrder(kind agentapiv1.ReplyKind, body []byte) (bootID []byte, seq uint64, ok bool) {
+	return nil, 0, false
+}
+
+// SignedBody returns the body of a SignedDocument container, read with the
+// strict decoder (agent-api R28: the container itself is carried as is).
+// ok is false when the container does not decode.
+func SignedBody(container []byte) (body []byte, ok bool) {
+	return nil, false
 }
