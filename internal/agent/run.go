@@ -198,7 +198,11 @@ func (l ExecutorLink) connect(ctx context.Context, box controlplane.Outbox, serv
 	d := NewDispatcher(DispatchConfig{
 		Executor: l.Client, Status: l.Status, ServerID: serverID, Enqueue: e.Enqueue,
 		OutboxFull: func() bool { return box.Stats().Condition == outbox.ConditionFull },
-		Now:        deps.Now, Log: logger(deps.Log),
+		TrustFull: func() bool {
+			t := box.Stats().Trust
+			return t.Files >= outbox.TrustReserveFiles || t.Bytes >= outbox.TrustReserveBytes
+		},
+		Now: deps.Now, Log: logger(deps.Log),
 	})
 	go d.Run(ctx)
 	return d.Accept

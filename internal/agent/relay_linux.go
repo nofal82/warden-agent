@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -73,8 +75,19 @@ func BuildReport(ctx context.Context, kind agentapiv1.ReplyKind, r ipc.Reply, sc
 			rep.PrimitiveResult = res
 		}
 	}
-	return &agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_SignedReply{SignedReply: rep}}, nil
+	p := &agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_SignedReply{SignedReply: rep}}
+	// The whole stored message must fit the outbox limit, or the signed
+	// reply itself would be refused: the typed result gives way (R35 SIZE).
+	if rep.PrimitiveResult != nil && proto.Size(&agentapiv1.OutboxMessage{MessageSeq: math.MaxUint64, Payload: p}) > maxStoredMessage {
+		rep.PrimitiveResult = nil
+		rep.PrimitiveResultOmitted, rep.PrimitiveResultOmittedReason = true, agentapiv1.OmitReason_OMIT_REASON_SIZE
+	}
+	return p, nil
 }
+
+// maxStoredMessage is MAX_INBOX_MESSAGE, the OutboxMessage limit of
+// agent-api §4.2 (the outbox refuses anything larger).
+const maxStoredMessage = 65_536
 
 // withhold is redaction R18: the reason to withhold an unsigned body, or
 // UNSPECIFIED to forward it byte for byte.
@@ -210,7 +223,14 @@ type Relay struct {
 	held        []held
 	early       []*agentapiv1.OutboxPayload // before the outbox is open
 	now         func() time.Time
+	counts      struct {
+		withheld, withheldError, rulesUnavailable, resultOmitted, notQueued atomic.Uint64
+	}
 }
+
+// MaxEarlyReplies bounds the replies kept before the outbox opens: the
+// outbox reserve's file count (agent-api R33 item 3).
+const MaxEarlyReplies = 64
 
 type held struct {
 	id       uint64
@@ -253,6 +273,9 @@ func (r *Relay) OnSent(t ipc.Type) func(ipc.Reply, error) {
 		var p *agentapiv1.OutboxPayload
 		if err == nil {
 			p, err = BuildReport(context.Background(), kind, rep, r.cfg.Scan, r.cfg.Redact)
+		}
+		if err == nil {
+			r.count(p)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -314,9 +337,18 @@ func (r *Relay) release() {
 		for i, h := range r.held {
 			last, known := r.last[h.boot]
 			if (known && h.seq == last+1) || !r.earlierOutstanding(h.id) || !now.Before(h.until) {
-				r.held = append(r.held[:i], r.held[i+1:]...)
-				r.last[h.boot] = h.seq
-				r.queue(h.payload, h.recovery)
+				// Held replies of one boot leave in ascending sequence: the
+				// lowest held one of this boot goes first (sorted above).
+				j := i
+				for j > 0 && r.held[j-1].boot == h.boot {
+					j--
+				}
+				g := r.held[j]
+				r.held = append(r.held[:j], r.held[j+1:]...)
+				if !known || g.seq > last {
+					r.last[g.boot] = g.seq
+				}
+				r.queue(g.payload, g.recovery)
 				moved = true
 				break
 			}
@@ -353,11 +385,50 @@ func (r *Relay) queue(p *agentapiv1.OutboxPayload, recovery []byte) {
 
 func (r *Relay) put(p *agentapiv1.OutboxPayload) {
 	if r.cfg.Enqueue == nil {
+		// Before the outbox opens only the agent's own STATUS requests
+		// answer (no stream, no delivery); the oldest is dropped past the
+		// cap, a gap the control plane sees (R28a "lost").
+		if len(r.early) >= MaxEarlyReplies {
+			r.early = r.early[1:]
+			r.counts.notQueued.Add(1)
+		}
 		r.early = append(r.early, p)
 		return
 	}
 	if _, err := r.cfg.Enqueue(p); err != nil {
+		r.counts.notQueued.Add(1)
 		logger(r.cfg.Log).Error("agent: executor reply not queued", "error", err.Error())
+	}
+}
+
+// count records what BuildReport withheld or omitted (redaction R41).
+func (r *Relay) count(p *agentapiv1.OutboxPayload) {
+	sr := p.GetSignedReply()
+	switch sr.GetUnsignedBodyWithheld() {
+	case agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_MATCH:
+		r.counts.withheld.Add(1)
+	case agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_ERROR:
+		r.counts.withheldError.Add(1)
+	case agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_RULES_UNAVAILABLE:
+		r.counts.rulesUnavailable.Add(1)
+	}
+	if sr.GetPrimitiveResultOmitted() {
+		r.counts.resultOmitted.Add(1)
+	}
+}
+
+// RelayCounts are the relay's counters since start (redaction R41;
+// agent-api R28): never any content.
+type RelayCounts struct {
+	Withheld, WithheldError, RulesUnavailable, ResultOmitted, NotQueued uint64
+}
+
+// Counts returns the counters.
+func (r *Relay) Counts() RelayCounts {
+	return RelayCounts{
+		Withheld: r.counts.withheld.Load(), WithheldError: r.counts.withheldError.Load(),
+		RulesUnavailable: r.counts.rulesUnavailable.Load(), ResultOmitted: r.counts.resultOmitted.Load(),
+		NotQueued: r.counts.notQueued.Load(),
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 )
 
 // RecoveryFile is the file in the agent state directory that keeps the
@@ -32,7 +34,7 @@ type RecoveryLog struct {
 // causes at most a repeated hint, never a missed one.
 func OpenRecoveryLog(dir string) (*RecoveryLog, error) {
 	l := &RecoveryLog{dir: dir}
-	b, err := os.ReadFile(filepath.Join(dir, RecoveryFile)) // #nosec G304 -- fixed name in the agent's own state directory
+	b, err := readNoFollow(filepath.Join(dir, RecoveryFile), RecoveryKeep*RecoveryIDBytes+1)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return l, nil
@@ -66,12 +68,24 @@ func (l *RecoveryLog) Report(id []byte) (bool, error) {
 	if len(ids) > RecoveryKeep {
 		ids = ids[len(ids)-RecoveryKeep:]
 	}
+	// Kept in memory even when the write fails, so a failing disk causes
+	// at most one repeat after a restart, not one per status.
+	l.ids = ids
 	if err := writeDurable(l.dir, RecoveryFile, bytes.Join(ids, nil)); err != nil {
-		// Not recorded: report anyway, a repeated hint is harmless (R38).
 		return true, err
 	}
-	l.ids = ids
 	return true, nil
+}
+
+// readNoFollow reads at most limit bytes of path, refusing a symbolic
+// link at the last element.
+func readNoFollow(path string, limit int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0) // #nosec G304 -- fixed name in the agent's own state directory
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // writeDurable replaces dir/name with b: temp file, fsync, rename, then

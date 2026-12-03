@@ -52,8 +52,10 @@ type DispatchConfig struct {
 	// Enqueue puts an advisory or oversize report into the outbox.
 	Enqueue    func(*agentapiv1.OutboxPayload) (uint64, error)
 	OutboxFull func() bool
-	Now        func() time.Time
-	Log        *slog.Logger
+	// TrustFull reports that the outbox's trust slice is full (R33 2a).
+	TrustFull func() bool
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
 // trustLimits are the per-kind document limits (signing-and-updates §4.2,
@@ -133,12 +135,22 @@ func (d *Dispatcher) acceptEnvelope(b []byte) error {
 	if len(d.held) >= EnvelopeQueue {
 		return ErrQueueFull
 	}
+	// R33 item 2: no new envelope is acknowledged while the outbox is
+	// full; it stays in the control plane's outbox and expires there.
+	if d.cfg.OutboxFull != nil && d.cfg.OutboxFull() {
+		return fmt.Errorf("%w: outbox full", ErrQueueFull)
+	}
 	d.held[sum] = struct{}{}
 	d.envelopes <- bytes.Clone(b) // never blocks: at most EnvelopeQueue held
 	return nil
 }
 
 func (d *Dispatcher) acceptTrust(td *agentapiv1.TrustDocument) error {
+	// R33 item 2a: trust documents flow while the outbox is full; only a
+	// full trust slice stops their acknowledgement.
+	if d.cfg.TrustFull != nil && d.cfg.TrustFull() {
+		return fmt.Errorf("%w: trust slice full", ErrQueueFull)
+	}
 	kind, doc := td.GetKind(), td.GetDocument()
 	limit, known := trustLimits[kind]
 	if !known {
