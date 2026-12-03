@@ -1,12 +1,19 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	agentapiv1 "github.com/nofal82/warden-agent/api/proto/warden/agentapi/v1"
+	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
+	"github.com/nofal82/warden-agent/internal/agent/advisory"
 	"github.com/nofal82/warden-agent/internal/ipc"
 )
 
@@ -49,6 +56,20 @@ type DispatchConfig struct {
 	Log        *slog.Logger
 }
 
+// trustLimits are the per-kind document limits (signing-and-updates §4.2,
+// agent-api §4.2; CONTROLPLANE_CA 16,384).
+var trustLimits = map[wardenv1.TrustKind]int{
+	wardenv1.TrustKind_TRUST_KIND_KEYSET:          4_096,
+	wardenv1.TrustKind_TRUST_KIND_CATALOG:         262_144,
+	wardenv1.TrustKind_TRUST_KIND_MANIFEST:        ipc.MaxManifestBytes,
+	wardenv1.TrustKind_TRUST_KIND_CONTROLPLANE_CA: 16_384,
+}
+
+// doneMemory bounds the envelopes remembered as answered with a signed
+// reply (R23 "SHOULD NOT forward again"); a repeat beyond it is safe
+// (REPLAYED, action-envelope R22).
+const doneMemory = 256
+
 // Dispatcher accepts deliveries from the control plane into bounded
 // in-memory queues (agent-api R21, R27) and forwards them to the executor:
 // envelopes one at a time with the R47 re-sends (R22, R23), the M2 trust
@@ -57,17 +78,280 @@ type DispatchConfig struct {
 // never twice, and none while the outbox is full (R25).
 type Dispatcher struct {
 	cfg DispatchConfig
+
+	mu        sync.Mutex
+	envelopes chan []byte
+	held      map[[32]byte]struct{} // queued or in flight
+	done      map[[32]byte]struct{} // answered with a signed reply
+	doneOrder [][32]byte
+	manifest  []byte        // the pending manifest (R24: one per kind)
+	trustWake chan struct{} // a manifest became pending
+	statuses  chan []byte
+	acted     []time.Time          // status requests acted on, last minute
+	seen      map[string]time.Time // challenge → when acted on
+	dropped   atomic.Uint64        // status requests dropped (R25, counted locally)
+	sleep     func(ctx context.Context, d time.Duration) error
 }
 
 // NewDispatcher returns a Dispatcher.
-func NewDispatcher(cfg DispatchConfig) *Dispatcher { return &Dispatcher{cfg: cfg} }
-
-// Accept takes one delivery. nil means it is queued (or, for a duplicate,
-// an oversize document or a dropped status request, fully handled) and
-// may be acknowledged; ErrQueueFull means it must not be.
-func (d *Dispatcher) Accept(c *agentapiv1.DeliveryContent) error {
-	return errors.New("agent: not implemented")
+func NewDispatcher(cfg DispatchConfig) *Dispatcher {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Dispatcher{
+		cfg: cfg, envelopes: make(chan []byte, EnvelopeQueue), held: map[[32]byte]struct{}{},
+		done: map[[32]byte]struct{}{}, trustWake: make(chan struct{}, 1),
+		statuses: make(chan []byte, StatusQueue), seen: map[string]time.Time{}, sleep: sleepCtx,
+	}
 }
 
-// Run forwards queued deliveries until ctx is done.
-func (d *Dispatcher) Run(ctx context.Context) {}
+// Accept takes one delivery. nil means it is queued (or, for a duplicate
+// or an oversize document, fully handled) and may be acknowledged;
+// ErrQueueFull means it must not be (R21, R27).
+func (d *Dispatcher) Accept(c *agentapiv1.DeliveryContent) error {
+	switch {
+	case c.GetEnvelope() != nil:
+		return d.acceptEnvelope(c.GetEnvelope().GetSignedEnvelope())
+	case c.GetTrustDocument() != nil:
+		return d.acceptTrust(c.GetTrustDocument())
+	case c.GetStatusRequest() != nil:
+		return d.acceptStatus(c.GetStatusRequest().GetChallenge())
+	}
+	return fmt.Errorf("%w: no content", ErrQueueFull)
+}
+
+func (d *Dispatcher) acceptEnvelope(b []byte) error {
+	sum := sha256.Sum256(b)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.held[sum]; ok {
+		return nil // a duplicate of one already held (R21)
+	}
+	if _, ok := d.done[sum]; ok {
+		return nil // already answered with a signed reply (R23)
+	}
+	if len(d.held) >= EnvelopeQueue {
+		return ErrQueueFull
+	}
+	d.held[sum] = struct{}{}
+	d.envelopes <- bytes.Clone(b) // never blocks: at most EnvelopeQueue held
+	return nil
+}
+
+func (d *Dispatcher) acceptTrust(td *agentapiv1.TrustDocument) error {
+	kind, doc := td.GetKind(), td.GetDocument()
+	limit, known := trustLimits[kind]
+	if !known {
+		// Unreachable: DecodeControl refuses an undeclared or missing kind.
+		logger(d.cfg.Log).Warn("agent: trust document of unknown kind not sent", "kind", int32(kind))
+		return nil
+	}
+	if len(doc) == 0 || len(doc) > limit {
+		// R24, R36: reported, never dropped silently; acknowledged.
+		d.enqueue(&agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_TrustDocumentOversize{
+			TrustDocumentOversize: &agentapiv1.TrustDocumentOversize{Kind: kind, ReceivedSize: uint32(len(doc))}, //nolint:gosec // ≤ MAX_CONTROL_MESSAGE
+		}})
+		return nil
+	}
+	if kind != wardenv1.TrustKind_TRUST_KIND_MANIFEST {
+		// M2 sends no other trust document (executor-ipc R8, R47).
+		logger(d.cfg.Log).Info("agent: trust document not sent in M2", "kind", kind.String())
+		return nil
+	}
+	d.mu.Lock()
+	d.manifest = bytes.Clone(doc) // a newer one replaces the pending one
+	d.mu.Unlock()
+	select {
+	case d.trustWake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// acceptStatus applies only the R27 bound; the R25 rules (never the same
+// challenge twice, at most StatusRequestsPerMin per minute, none while
+// the outbox is full) apply when the agent acts on the request, in
+// sendStatus.
+func (d *Dispatcher) acceptStatus(challenge []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.statuses) >= StatusQueue {
+		return ErrQueueFull
+	}
+	d.statuses <- bytes.Clone(challenge)
+	return nil
+}
+
+// sendStatus is R25 for one accepted request: a dropped one is only
+// counted locally, so its challenge expires at the control plane.
+func (d *Dispatcher) sendStatus(ctx context.Context, challenge []byte) {
+	now := d.cfg.Now()
+	d.mu.Lock()
+	for k, t := range d.seen {
+		if now.Sub(t) > ChallengeMemory {
+			delete(d.seen, k)
+		}
+	}
+	kept := d.acted[:0]
+	for _, t := range d.acted {
+		if now.Sub(t) < time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	d.acted = kept
+	_, twice := d.seen[string(challenge)]
+	full := d.cfg.OutboxFull != nil && d.cfg.OutboxFull()
+	rate := len(d.acted) >= StatusRequestsPerMin
+	if !twice && !full && !rate {
+		d.seen[string(challenge)] = now
+		d.acted = append(d.acted, now)
+	}
+	d.mu.Unlock()
+	if twice || full || rate {
+		d.dropped.Add(1)
+		logger(d.cfg.Log).Info("agent: status request dropped", "repeat", twice, "outbox_full", full, "rate", rate)
+		return
+	}
+	d.cfg.Status.Request(ctx, challenge)
+}
+
+// Run forwards queued deliveries until ctx is done: one goroutine per
+// kind, so an envelope's re-sends never delay a status request.
+func (d *Dispatcher) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); d.runEnvelopes(ctx) }()
+	go func() { defer wg.Done(); d.runTrust(ctx) }()
+	go func() { defer wg.Done(); d.runStatus(ctx) }()
+	wg.Wait()
+}
+
+func (d *Dispatcher) runEnvelopes(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case b := <-d.envelopes:
+			d.forwardEnvelope(ctx, b)
+		}
+	}
+}
+
+// forwardEnvelope is R23 for one envelope.
+func (d *Dispatcher) forwardEnvelope(ctx context.Context, b []byte) {
+	sum := sha256.Sum256(b)
+	defer func() { d.mu.Lock(); delete(d.held, sum); d.mu.Unlock() }()
+	v := advisory.CheckEnvelope(b, d.cfg.ServerID, d.cfg.Now())
+	if !v.Forward {
+		d.advise(sum, v.Reason, nil)
+		return
+	}
+	var rep ipc.Reply
+	var err error
+	if v.Stop.IsZero() {
+		// The expiry could not be read: one attempt, no re-sends.
+		rep, err = d.cfg.Executor.Execute(ctx, b)
+	} else {
+		rep, err = d.cfg.Executor.ExecuteUntil(ctx, b, v.Stop)
+	}
+	switch {
+	case ctx.Err() != nil:
+	case err == nil && rep.Signed != nil:
+		d.remember(sum)
+	default:
+		var last *wardenv1.IpcRefusalCode
+		if rep.Type == ipc.ReplyRefusal {
+			c := rep.Refusal
+			last = &c
+		}
+		d.advise(sum, agentapiv1.AdvisoryReason_ADVISORY_REASON_NOT_DELIVERED_EXECUTOR_UNAVAILABLE, last)
+	}
+}
+
+func (d *Dispatcher) advise(sum [32]byte, why agentapiv1.AdvisoryReason, last *wardenv1.IpcRefusalCode) {
+	d.enqueue(&agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_EnvelopeAdvisory{
+		EnvelopeAdvisory: &agentapiv1.EnvelopeAdvisory{EnvelopeSha256: sum[:], Reason: why, LastIpcRefusal: last},
+	}})
+}
+
+func (d *Dispatcher) remember(sum [32]byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.done[sum]; ok {
+		return
+	}
+	if len(d.doneOrder) >= doneMemory {
+		delete(d.done, d.doneOrder[0])
+		d.doneOrder = d.doneOrder[1:]
+	}
+	d.done[sum] = struct{}{}
+	d.doneOrder = append(d.doneOrder, sum)
+}
+
+// runTrust forwards the pending manifest, re-sending after a refusal or a
+// failed connection with the R47 backoff while it is pending (R24).
+func (d *Dispatcher) runTrust(ctx context.Context) {
+	wait := ipc.RetryFirst
+	for {
+		d.mu.Lock()
+		doc := d.manifest
+		d.mu.Unlock()
+		if doc == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.trustWake:
+				wait = ipc.RetryFirst
+				continue
+			}
+		}
+		rep, err := d.cfg.Executor.InstallManifest(ctx, doc)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && rep.Type != ipc.ReplyRefusal {
+			d.mu.Lock()
+			if bytes.Equal(d.manifest, doc) {
+				d.manifest = nil
+			}
+			d.mu.Unlock()
+			wait = ipc.RetryFirst
+			continue
+		}
+		if d.sleep(ctx, wait) != nil {
+			return
+		}
+		wait = min(2*wait, ipc.RetryMax)
+	}
+}
+
+func (d *Dispatcher) runStatus(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ch := <-d.statuses:
+			d.sendStatus(ctx, ch)
+		}
+	}
+}
+
+func (d *Dispatcher) enqueue(p *agentapiv1.OutboxPayload) {
+	if d.cfg.Enqueue == nil {
+		return
+	}
+	if _, err := d.cfg.Enqueue(p); err != nil {
+		logger(d.cfg.Log).Error("agent: report not queued", "error", err.Error())
+	}
+}
+
+func sleepCtx(ctx context.Context, dur time.Duration) error {
+	t := time.NewTimer(dur)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

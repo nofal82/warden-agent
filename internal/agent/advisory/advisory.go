@@ -21,6 +21,25 @@ import (
 // executor's own check is the one that counts.
 const maxSkew = 60
 
+// fingerprintBytes is the length of ExecutorStatusBody.root_key_fingerprint
+// (executor-ipc §4.7, field 19).
+const fingerprintBytes = 32
+
+// declaredStatus is CheckDeclared for a status body, with one exception:
+// an M2 executor does not send feature_level (field 21, marked required),
+// and the advisory decode treats its absence as "feature level unknown",
+// not as an invalid reply (executor-ipc R23, M2 slice). A complete
+// placeholder stands in for it during the check only.
+func declaredStatus(s *wardenv1.ExecutorStatusBody) bool {
+	if s.GetFeatureLevel() != nil {
+		return agentapiv1.CheckDeclared(s) == nil
+	}
+	s.FeatureLevel = &wardenv1.FeatureLevel{CgroupVersion: 1, HelperLaunch: 1, HelperCleanup: 1, ProcessIdentity: 1}
+	ok := agentapiv1.CheckDeclared(s) == nil
+	s.FeatureLevel = nil
+	return ok
+}
+
 // bootIDBytes is the length of ExecutorStatusBody.boot_id (executor-ipc
 // §4.7, field 31).
 const bootIDBytes = 16
@@ -114,7 +133,7 @@ func CheckEnvelope(signed []byte, serverID string, now time.Time) Verdict {
 	if b.GetTargetServerId() != serverID {
 		return Verdict{Reason: agentapiv1.AdvisoryReason_ADVISORY_REASON_NOT_FORWARDED_WRONG_HOST}
 	}
-	return forward
+	return Verdict{Forward: true, Stop: time.Unix(exp+maxSkew, 0)}
 }
 
 // StatusHint is what the agent reads from an ExecutorStatusBody by an
@@ -138,10 +157,13 @@ func DecodeStatus(body []byte) (h StatusHint, ok bool) {
 		return StatusHint{}, false
 	}
 	var s wardenv1.ExecutorStatusBody
-	if agentapiv1.StrictUnmarshal(body, &s) != nil || agentapiv1.CheckDeclared(&s) != nil {
+	if agentapiv1.StrictUnmarshal(body, &s) != nil || !declaredStatus(&s) {
 		return StatusHint{}, false
 	}
-	if len(s.GetBootId()) != bootIDBytes {
+	// The decoder does not apply the byte-length options, so the two
+	// fixed lengths the hint depends on are checked here (§4.7 fields 19,
+	// 31; PR #67 review).
+	if len(s.GetBootId()) != bootIDBytes || len(s.GetRootKeyFingerprint()) != fingerprintBytes {
 		return StatusHint{}, false
 	}
 	return StatusHint{
@@ -158,12 +180,36 @@ func DecodeStatus(body []byte) (h StatusHint, ok bool) {
 // (agent-api R31). Status bodies use DecodeStatus. ok is false on any
 // failure, so the caller queues the reply in arrival order.
 func DecodeOrder(kind agentapiv1.ReplyKind, body []byte) (bootID []byte, seq uint64, ok bool) {
-	return nil, 0, false
+	l, err := limits()
+	if err != nil || len(body) == 0 || len(body) > l.status {
+		return nil, 0, false
+	}
+	var m interface {
+		proto.Message
+		GetBootId() []byte
+		GetResultSequence() uint64
+	}
+	switch kind {
+	case agentapiv1.ReplyKind_REPLY_KIND_ENVELOPE_RESULT:
+		m = &wardenv1.ExecutorResultBody{}
+	case agentapiv1.ReplyKind_REPLY_KIND_TRUST_RESULT:
+		m = &wardenv1.TrustInstallResultBody{}
+	default:
+		return nil, 0, false
+	}
+	if agentapiv1.StrictUnmarshal(body, m) != nil || len(m.GetBootId()) != bootIDBytes {
+		return nil, 0, false
+	}
+	return bytes.Clone(m.GetBootId()), m.GetResultSequence(), true
 }
 
 // SignedBody returns the body of a SignedDocument container, read with the
 // strict decoder (agent-api R28: the container itself is carried as is).
 // ok is false when the container does not decode.
 func SignedBody(container []byte) (body []byte, ok bool) {
-	return nil, false
+	var d wardenv1.SignedDocument
+	if agentapiv1.StrictUnmarshal(container, &d) != nil || len(d.GetBody()) == 0 {
+		return nil, false
+	}
+	return d.GetBody(), true
 }

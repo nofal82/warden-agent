@@ -51,6 +51,9 @@ var (
 	// second Welcome, a MessageAck for a message not in flight, a
 	// delivery_id not strictly increasing). The agent ends the stream.
 	ErrProtocol = errors.New("controlplane: stream protocol violation")
+	// ErrDeliveryRefused: a delivery was not accepted into the agent's
+	// queues (agent-api R21, R27); the stream ends and reconnects.
+	ErrDeliveryRefused = errors.New("controlplane: delivery not accepted")
 	// ErrAckTimeout: no MessageAck within MESSAGE_ACK_TIMEOUT (R32).
 	ErrAckTimeout = errors.New("controlplane: message acknowledgement timeout")
 )

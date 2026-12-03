@@ -1,14 +1,22 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"sort"
+	"sync"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	agentapiv1 "github.com/nofal82/warden-agent/api/proto/warden/agentapi/v1"
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
+	"github.com/nofal82/warden-agent/internal/agent/advisory"
 	"github.com/nofal82/warden-agent/internal/ipc"
+	"github.com/nofal82/warden-agent/redact"
 )
 
 // ReorderHold is REORDER_HOLD (agent-api R31).
@@ -41,11 +49,135 @@ var ErrNoReport = errors.New("agent: no reply to report")
 // reason (R35; PR #62 review MEDIUM 2). The signed bytes are never
 // withheld or touched.
 func BuildReport(ctx context.Context, kind agentapiv1.ReplyKind, r ipc.Reply, scan ScanFunc, redact RedactResultFunc) (*agentapiv1.OutboxPayload, error) {
-	return nil, errors.New("agent: not implemented")
+	if r.Type == ipc.ReplyRefusal || (r.Signed == nil && r.UnsignedBody == nil) {
+		return nil, ErrNoReport
+	}
+	rep := &agentapiv1.SignedReplyReport{Kind: kind}
+	switch {
+	case r.Signed != nil:
+		rep.Signed = bytes.Clone(r.Signed)
+	case kind == agentapiv1.ReplyKind_REPLY_KIND_ENVELOPE_RESULT:
+		return nil, ErrNoReport // an ExecuteReply is always signed (executor-ipc §4.5)
+	default:
+		if why := withhold(ctx, kind, r.UnsignedBody, scan); why != agentapiv1.WithheldReason_WITHHELD_REASON_UNSPECIFIED {
+			rep.UnsignedBodyWithheld = why
+		} else {
+			rep.UnsignedBody = bytes.Clone(r.UnsignedBody)
+		}
+	}
+	if kind == agentapiv1.ReplyKind_REPLY_KIND_ENVELOPE_RESULT && r.PrimitiveResult != nil {
+		res, why := typedResult(ctx, r.PrimitiveResult, redact)
+		if why != agentapiv1.OmitReason_OMIT_REASON_UNSPECIFIED {
+			rep.PrimitiveResultOmitted, rep.PrimitiveResultOmittedReason = true, why
+		} else {
+			rep.PrimitiveResult = res
+		}
+	}
+	return &agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_SignedReply{SignedReply: rep}}, nil
+}
+
+// withhold is redaction R18: the reason to withhold an unsigned body, or
+// UNSPECIFIED to forward it byte for byte.
+func withhold(ctx context.Context, kind agentapiv1.ReplyKind, body []byte, scan ScanFunc) agentapiv1.WithheldReason {
+	var m proto.Message = &wardenv1.ExecutorStatusBody{}
+	if kind == agentapiv1.ReplyKind_REPLY_KIND_TRUST_RESULT {
+		m = &wardenv1.TrustInstallResultBody{}
+	}
+	if scan == nil {
+		return agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_RULES_UNAVAILABLE
+	}
+	if agentapiv1.StrictUnmarshal(body, m) != nil {
+		return agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_ERROR
+	}
+	var why agentapiv1.WithheldReason
+	eachString(m.ProtoReflect(), func(s string) bool {
+		matched, err := scan(ctx, s)
+		switch {
+		case errors.Is(err, redact.ErrRulesUnavailable):
+			why = agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_RULES_UNAVAILABLE
+		case err != nil:
+			why = agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_ERROR
+		case matched:
+			why = agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_MATCH
+		}
+		return why == agentapiv1.WithheldReason_WITHHELD_REASON_UNSPECIFIED
+	})
+	return why
+}
+
+// eachString calls f on every string value of m, nested messages
+// included, until f returns false. It scans at least every field R18
+// lists, so a field added later is never left unscanned.
+func eachString(m protoreflect.Message, f func(string) bool) bool {
+	ok := true
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.IsList():
+			l := v.List()
+			for i := 0; i < l.Len() && ok; i++ {
+				ok = oneString(fd, l.Get(i), f)
+			}
+		case fd.IsMap():
+			v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
+				ok = (fd.MapKey().Kind() != protoreflect.StringKind || f(k.String())) && oneString(fd.MapValue(), mv, f)
+				return ok
+			})
+		default:
+			ok = oneString(fd, v, f)
+		}
+		return ok
+	})
+	return ok
+}
+
+func oneString(fd protoreflect.FieldDescriptor, v protoreflect.Value, f func(string) bool) bool {
+	switch fd.Kind() {
+	case protoreflect.StringKind:
+		return f(v.String())
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return eachString(v.Message(), f)
+	}
+	return true
+}
+
+// typedResult is agent-api R35 with the PR #62 review MEDIUM 2 rule: a
+// result that fails the declared-values check, cannot be redacted or is
+// too large after re-encoding is omitted with its reason; the signed
+// result travels either way.
+func typedResult(ctx context.Context, raw []byte, redactFn RedactResultFunc) (*wardenv1.PrimitiveResult, agentapiv1.OmitReason) {
+	var pr wardenv1.PrimitiveResult
+	if agentapiv1.StrictUnmarshal(raw, &pr) != nil || agentapiv1.CheckDeclared(&pr) != nil || redactFn == nil {
+		return nil, agentapiv1.OmitReason_OMIT_REASON_REDACTION
+	}
+	out, err := redactFn(ctx, &pr)
+	if err != nil || out == nil {
+		return nil, agentapiv1.OmitReason_OMIT_REASON_REDACTION
+	}
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(out)
+	if err != nil {
+		return nil, agentapiv1.OmitReason_OMIT_REASON_REDACTION
+	}
+	if len(b) > MaxResultBytes {
+		return nil, agentapiv1.OmitReason_OMIT_REASON_SIZE
+	}
+	// The redacted result is checked again, so nothing the outbox would
+	// refuse can cost the signed reply (MEDIUM 2).
+	if agentapiv1.CheckDeclared(out) != nil {
+		return nil, agentapiv1.OmitReason_OMIT_REASON_REDACTION
+	}
+	return out, agentapiv1.OmitReason_OMIT_REASON_UNSPECIFIED
 }
 
 // KindOf maps a request type to the reply kind it is reported as.
 func KindOf(t ipc.Type) agentapiv1.ReplyKind {
+	switch t {
+	case ipc.TypeStatus:
+		return agentapiv1.ReplyKind_REPLY_KIND_STATUS
+	case ipc.TypeExecute:
+		return agentapiv1.ReplyKind_REPLY_KIND_ENVELOPE_RESULT
+	case ipc.TypeInstallManifest:
+		return agentapiv1.ReplyKind_REPLY_KIND_TRUST_RESULT
+	}
 	return agentapiv1.ReplyKind_REPLY_KIND_UNSPECIFIED
 }
 
@@ -69,19 +201,178 @@ type RelayConfig struct {
 // kept in memory and queued, in order, by SetEnqueue.
 type Relay struct {
 	cfg RelayConfig
+	mu  sync.Mutex
+	// next numbers requests in send order; outstanding holds the numbers
+	// of requests sent and not yet answered (R31 "sent earlier").
+	next        uint64
+	outstanding map[uint64]struct{}
+	last        map[string]uint64 // boot_id → last result_sequence queued
+	held        []held
+	early       []*agentapiv1.OutboxPayload // before the outbox is open
+	now         func() time.Time
+}
+
+type held struct {
+	id       uint64
+	boot     string
+	seq      uint64
+	payload  *agentapiv1.OutboxPayload
+	recovery []byte // recovery ID to report after the status, if any
+	until    time.Time
 }
 
 // NewRelay returns a Relay.
-func NewRelay(cfg RelayConfig) *Relay { return &Relay{cfg: cfg} }
+func NewRelay(cfg RelayConfig) *Relay {
+	if cfg.Hold <= 0 {
+		cfg.Hold = ReorderHold
+	}
+	return &Relay{cfg: cfg, outstanding: map[uint64]struct{}{}, last: map[string]uint64{}, now: time.Now}
+}
 
-// SetEnqueue sets the outbox and queues what arrived before it.
-func (r *Relay) SetEnqueue(f func(*agentapiv1.OutboxPayload) (uint64, error)) {}
+// SetEnqueue sets the outbox and queues, in order, what arrived before it.
+func (r *Relay) SetEnqueue(f func(*agentapiv1.OutboxPayload) (uint64, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.Enqueue = f
+	early := r.early
+	r.early = nil
+	for _, p := range early {
+		r.put(p)
+	}
+}
 
-// OnSent is the ipc.Config.OnSent hook: the request is outstanding from
-// this call until the returned function runs.
+// OnSent is the ipc.Config.OnSent hook.
 func (r *Relay) OnSent(t ipc.Type) func(ipc.Reply, error) {
-	return func(ipc.Reply, error) {}
+	r.mu.Lock()
+	r.next++
+	id := r.next
+	r.outstanding[id] = struct{}{}
+	r.mu.Unlock()
+	kind := KindOf(t)
+	return func(rep ipc.Reply, err error) {
+		var p *agentapiv1.OutboxPayload
+		if err == nil {
+			p, err = BuildReport(context.Background(), kind, rep, r.cfg.Scan, r.cfg.Redact)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.outstanding, id)
+		if err == nil {
+			r.arrive(id, kind, rep, p)
+		}
+		r.release()
+	}
+}
+
+// arrive applies R31 to one reply: queued at once when it follows the
+// last one queued for its boot, when its body cannot be decoded, or when
+// no earlier request is outstanding; otherwise held at most Hold.
+func (r *Relay) arrive(id uint64, kind agentapiv1.ReplyKind, rep ipc.Reply, p *agentapiv1.OutboxPayload) {
+	boot, seq, rec, ok := order(kind, rep)
+	if !ok {
+		r.queue(p, rec)
+		return
+	}
+	r.held = append(r.held, held{id: id, boot: boot, seq: seq, payload: p, recovery: rec, until: r.now().Add(r.cfg.Hold)})
+}
+
+// order reads the R31 ordering fields and, for a status, the R38 hint.
+func order(kind agentapiv1.ReplyKind, rep ipc.Reply) (boot string, seq uint64, recovery []byte, ok bool) {
+	body := rep.UnsignedBody
+	if rep.Signed != nil {
+		if body, ok = advisory.SignedBody(rep.Signed); !ok {
+			return "", 0, nil, false
+		}
+	}
+	if kind == agentapiv1.ReplyKind_REPLY_KIND_STATUS {
+		h, ok := advisory.DecodeStatus(body)
+		if !ok {
+			return "", 0, nil, false
+		}
+		if h.RecoveryPending && len(h.RecoveryID) == RecoveryIDBytes {
+			recovery = h.RecoveryID
+		}
+		return string(h.BootID), h.ResultSequence, recovery, true
+	}
+	b, s, ok := advisory.DecodeOrder(kind, body)
+	return string(b), s, nil, ok
+}
+
+// release queues every held reply that may go: it follows the last one
+// queued for its boot, no request sent before it is outstanding, or its
+// hold is over. Held replies of one boot go in ascending sequence.
+func (r *Relay) release() {
+	sort.SliceStable(r.held, func(i, j int) bool {
+		if r.held[i].boot != r.held[j].boot {
+			return r.held[i].boot < r.held[j].boot
+		}
+		return r.held[i].seq < r.held[j].seq
+	})
+	now := r.now()
+	for moved := true; moved; {
+		moved = false
+		for i, h := range r.held {
+			last, known := r.last[h.boot]
+			if (known && h.seq == last+1) || !r.earlierOutstanding(h.id) || !now.Before(h.until) {
+				r.held = append(r.held[:i], r.held[i+1:]...)
+				r.last[h.boot] = h.seq
+				r.queue(h.payload, h.recovery)
+				moved = true
+				break
+			}
+		}
+	}
+}
+
+func (r *Relay) earlierOutstanding(id uint64) bool {
+	for o := range r.outstanding {
+		if o < id {
+			return true
+		}
+	}
+	return false
+}
+
+// queue puts p into the outbox, then one RecoveryReport for a new
+// recovery ID (R38).
+func (r *Relay) queue(p *agentapiv1.OutboxPayload, recovery []byte) {
+	r.put(p)
+	if recovery == nil || r.cfg.Recovery == nil {
+		return
+	}
+	fresh, err := r.cfg.Recovery.Report(recovery)
+	if err != nil {
+		logger(r.cfg.Log).Error("agent: recovery ID record", "error", err.Error())
+	}
+	if fresh {
+		r.put(&agentapiv1.OutboxPayload{Payload: &agentapiv1.OutboxPayload_RecoveryReport{
+			RecoveryReport: &agentapiv1.RecoveryReport{RecoveryId: bytes.Clone(recovery)},
+		}})
+	}
+}
+
+func (r *Relay) put(p *agentapiv1.OutboxPayload) {
+	if r.cfg.Enqueue == nil {
+		r.early = append(r.early, p)
+		return
+	}
+	if _, err := r.cfg.Enqueue(p); err != nil {
+		logger(r.cfg.Log).Error("agent: executor reply not queued", "error", err.Error())
+	}
 }
 
 // Run releases held replies when their hold ends, until ctx is done.
-func (r *Relay) Run(ctx context.Context) {}
+func (r *Relay) Run(ctx context.Context) {
+	t := time.NewTicker(max(r.cfg.Hold/10, time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.mu.Lock()
+			r.release()
+			r.mu.Unlock()
+		}
+	}
+}

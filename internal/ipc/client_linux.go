@@ -120,7 +120,7 @@ type Client struct {
 
 // New returns a Client. A BindingKey that is not 32 bytes is refused.
 func New(cfg Config) (*Client, error) {
-	c := &Client{dir: cfg.Dir, name: cfg.Name, now: time.Now, sleep: sleepCtx, execSlot: make(chan struct{}, 1)}
+	c := &Client{dir: cfg.Dir, name: cfg.Name, onSent: cfg.OnSent, now: time.Now, sleep: sleepCtx, execSlot: make(chan struct{}, 1)}
 	if c.dir == "" {
 		c.dir = SocketDir
 	}
@@ -174,9 +174,10 @@ func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop t
 	if err := checkLen(signedEnvelope, MaxEnvelopeBytes); err != nil {
 		return Reply{}, err
 	}
+	var last Reply
 	for wait := RetryFirst; ; wait = min(2*wait, RetryMax) {
 		if !c.now().Before(stop) {
-			return Reply{}, ErrNotDelivered
+			return last, ErrNotDelivered
 		}
 		r, err := c.Execute(ctx, signedEnvelope)
 		if ctx.Err() != nil {
@@ -184,6 +185,9 @@ func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop t
 		}
 		if err == nil && !retryable(r) {
 			return r, nil
+		}
+		if err == nil {
+			last = r
 		}
 		// The last wait ends at stop, so "not delivered" is not late.
 		if err := c.sleep(ctx, min(wait, stop.Sub(c.now()))); err != nil {
@@ -235,6 +239,21 @@ func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout 
 	if _, err := conn.Write(frame(t, payload)); err != nil {
 		return Reply{}, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
 	}
+	// From here the request is outstanding: the executor may have read it
+	// (agent-api R31), so the hook hears every outcome.
+	var done func(Reply, error)
+	if c.onSent != nil {
+		done = c.onSent(t)
+	}
+	r, err := c.readReply(conn, t)
+	if done != nil {
+		done(r, err)
+	}
+	return r, err
+}
+
+// readReply reads and checks one reply (R15).
+func (c *Client) readReply(conn io.Reader, t Type) (Reply, error) {
 	var h [headerLen]byte
 	if _, err := io.ReadFull(conn, h[:]); err != nil {
 		return Reply{}, fmt.Errorf("%w: reply header: %w", ErrUnavailable, err)
