@@ -554,7 +554,7 @@ func FuzzRedactMessage(f *testing.F) {
 	f.Add("svc", "/srv/a", "ok", "", "/etc/b")
 	f.Add(namePre+c+nameSuf, pathPre+c+pathSuf, textPre+c+textSuf, text2Pre+c, innerPre+c+innerSuf)
 	f.Add(strings.Repeat("n", 33), "/"+strings.Repeat("p", 4095), strings.Repeat("t", 513), "", "")
-	f.Add(c+c, "../../etc/shadow", "a\x00b\xff\xfe", "‮"+c, "/home/u/"+c)
+	f.Add(c+c, "../../etc/shadow", "a\x00b\xff\xfe", "\u202e"+c, "/home/u/"+c)
 	f.Add(strings.Repeat("é", 16), "%2e%2e%2f"+c, "Authorization: Bearer FAKE-SECRET-123", "x;$(id)`id`", "\n"+c+"\n")
 	p := resultPipeline()
 	md := gateDesc(f)

@@ -236,8 +236,8 @@ func startExecutor(ctx context.Context, deps Deps, ob *atomic.Pointer[controlpla
 
 // executorHealth is the production Executor step: the reply relay, an IPC
 // client on the agent socket whose every reply goes to the relay, and its
-// status Monitor. Typed results are omitted until their redaction exists
-// (issue #80): Redact is nil (agent-api R35).
+// status Monitor. Typed results go through the R7 redaction (redaction
+// R7, agent-api R35); a variant it does not cover is omitted.
 func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log *slog.Logger) ExecutorLink {
 	rec, err := OpenRecoveryLog(identity.StateDirPath)
 	if err != nil {
@@ -245,7 +245,9 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 		log.Error("agent: recovery record unreadable; every recovery ID is reported", "error", err.Error())
 		rec = &RecoveryLog{dir: identity.StateDirPath}
 	}
-	relay := NewRelay(RelayConfig{Scan: redact.NewRedactor().Scan, Recovery: rec, Log: log})
+	rd := redact.NewRedactor()
+	pipe := redact.New(rd, nil) // no pseudonym key in M2: user names get the R12c marker
+	relay := NewRelay(RelayConfig{Scan: rd.Scan, Redact: pipe.RedactResult, Recovery: rec, Log: log})
 	go relay.Run(ctx)
 	c, err := ipc.New(ipc.Config{BindingKey: key, OnSent: relay.OnSent})
 	if err != nil {
