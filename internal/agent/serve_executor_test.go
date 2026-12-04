@@ -51,10 +51,10 @@ func TestServeExecutorStatusFirst(t *testing.T) {
 			}
 			var gotKey []byte
 			var full func() bool
-			deps.Executor = func(_ context.Context, key []byte, outboxFull func() bool, _ *slog.Logger) func() bool {
+			deps.Executor = func(_ context.Context, key []byte, outboxFull func() bool, _ *slog.Logger) agent.ExecutorLink {
 				f.rec.add("Executor")
 				gotKey, full = key, outboxFull
-				return func() bool { return true }
+				return agent.ExecutorLink{Available: func() bool { return true }}
 			}
 			if err := agent.Serve(ctx, deps); err != nil && !errors.Is(err, context.Canceled) {
 				t.Fatalf("Serve = %v", err)
@@ -80,6 +80,11 @@ func TestServeExecutorStatusFirst(t *testing.T) {
 			}
 			if full == nil || full() {
 				t.Error("outboxFull reports full for an empty outbox")
+			}
+			// R21: without a relay and an outbox that can be written, no
+			// delivery is taken, so none is acknowledged.
+			if s.cfg.Deliver != nil {
+				t.Error("Deliver set without an executor client and an outbox writer")
 			}
 		})
 	}

@@ -92,6 +92,11 @@ type Config struct {
 	// binding file (agent-identity §4.7), or nil when the file is absent.
 	// When set, a signed reply with another key_id is no reply (R5a).
 	BindingKey []byte
+	// OnSent, if not nil, is called once the request frame has been
+	// written (the request is outstanding, agent-api R31), and the function
+	// it returns receives the outcome: every reply that passed R5, R5a, R6
+	// and R15, refusals included, or the error. It must not block.
+	OnSent func(t Type) func(Reply, error)
 }
 
 // Client sends requests on the agent socket. It is safe for concurrent
@@ -99,6 +104,7 @@ type Config struct {
 type Client struct {
 	dir, name string
 	keyID     []byte
+	onSent    func(t Type) func(Reply, error)
 	// execSlot holds the one EXECUTE in flight (R47); a waiter gives up
 	// when its context ends.
 	execSlot chan struct{}
@@ -114,7 +120,7 @@ type Client struct {
 
 // New returns a Client. A BindingKey that is not 32 bytes is refused.
 func New(cfg Config) (*Client, error) {
-	c := &Client{dir: cfg.Dir, name: cfg.Name, now: time.Now, sleep: sleepCtx, execSlot: make(chan struct{}, 1)}
+	c := &Client{dir: cfg.Dir, name: cfg.Name, onSent: cfg.OnSent, now: time.Now, sleep: sleepCtx, execSlot: make(chan struct{}, 1)}
 	if c.dir == "" {
 		c.dir = SocketDir
 	}
@@ -159,16 +165,19 @@ func (c *Client) Execute(ctx context.Context, signedEnvelope []byte) (Reply, err
 // ExecuteUntil sends EXECUTE and re-sends the same bytes after BUSY,
 // THROTTLED, SHUTTING_DOWN, a failed connection or a missing reply, with
 // backoff from RetryFirst doubling to RetryMax, until stop (expires_at +
-// MAX_SKEW by the agent's clock); then it returns ErrNotDelivered (R47).
+// MAX_SKEW by the agent's clock); then it returns ErrNotDelivered (R47)
+// with the last refusal received, if any, for the advisory report
+// (agent-api §4.6 EnvelopeAdvisory.last_ipc_refusal).
 // A re-send is safe: the executor's idempotency record decides
 // (action-envelope R22).
 func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop time.Time) (Reply, error) {
 	if err := checkLen(signedEnvelope, MaxEnvelopeBytes); err != nil {
 		return Reply{}, err
 	}
+	var last Reply
 	for wait := RetryFirst; ; wait = min(2*wait, RetryMax) {
 		if !c.now().Before(stop) {
-			return Reply{}, ErrNotDelivered
+			return last, ErrNotDelivered
 		}
 		r, err := c.Execute(ctx, signedEnvelope)
 		if ctx.Err() != nil {
@@ -176,6 +185,9 @@ func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop t
 		}
 		if err == nil && !retryable(r) {
 			return r, nil
+		}
+		if err == nil {
+			last = r
 		}
 		// The last wait ends at stop, so "not delivered" is not late.
 		if err := c.sleep(ctx, min(wait, stop.Sub(c.now()))); err != nil {
@@ -227,6 +239,21 @@ func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout 
 	if _, err := conn.Write(frame(t, payload)); err != nil {
 		return Reply{}, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
 	}
+	// From here the request is outstanding: the executor may have read it
+	// (agent-api R31), so the hook hears every outcome.
+	var done func(Reply, error)
+	if c.onSent != nil {
+		done = c.onSent(t)
+	}
+	r, err := c.readReply(conn, t)
+	if done != nil {
+		done(r, err)
+	}
+	return r, err
+}
+
+// readReply reads and checks one reply (R15).
+func (c *Client) readReply(conn io.Reader, t Type) (Reply, error) {
 	var h [headerLen]byte
 	if _, err := io.ReadFull(conn, h[:]); err != nil {
 		return Reply{}, fmt.Errorf("%w: reply header: %w", ErrUnavailable, err)

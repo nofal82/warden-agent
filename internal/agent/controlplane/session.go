@@ -279,11 +279,20 @@ func (s *session) handle(m *agentapiv1.ControlMessage) error {
 			return fmt.Errorf("%w: delivery_id not increasing", ErrProtocol)
 		}
 		s.lastDelivery = id
-		// M1 forwards nothing to the executor yet, so nothing is
-		// acknowledged (R21: only after forwarding); the control plane
-		// sends the delivery again.
-		s.deliveries++
-		return nil
+		if s.c.cfg.Deliver == nil {
+			// Nothing takes deliveries, so nothing is acknowledged (R21);
+			// the control plane sends the delivery again.
+			s.deliveries++
+			return nil
+		}
+		// R21: acknowledged only once accepted into its queue; a delivery
+		// that would exceed an R27 bound is not, and the stream ends.
+		if err := s.c.cfg.Deliver(m.GetDelivery().GetContent()); err != nil {
+			return fmt.Errorf("%w: delivery %d: %w", ErrDeliveryRefused, id, err)
+		}
+		return s.send(&agentapiv1.AgentMessage{Body: &agentapiv1.AgentMessage_DeliveryAck{
+			DeliveryAck: &agentapiv1.DeliveryAck{DeliveryId: id},
+		}})
 	}
 	return s.ack(m.GetMessageAck())
 }

@@ -51,6 +51,9 @@ var (
 	// second Welcome, a MessageAck for a message not in flight, a
 	// delivery_id not strictly increasing). The agent ends the stream.
 	ErrProtocol = errors.New("controlplane: stream protocol violation")
+	// ErrDeliveryRefused: a delivery was not accepted into the agent's
+	// queues (agent-api R21, R27); the stream ends and reconnects.
+	ErrDeliveryRefused = errors.New("controlplane: delivery not accepted")
 	// ErrAckTimeout: no MessageAck within MESSAGE_ACK_TIMEOUT (R32).
 	ErrAckTimeout = errors.New("controlplane: message acknowledgement timeout")
 )
@@ -89,6 +92,11 @@ type StreamConfig struct {
 	CAFileSHA256 [][]byte
 	// Outbox is the open outbox.
 	Outbox Outbox
+	// Deliver takes each validated delivery (R21). nil means it was
+	// accepted and the agent sends its DeliveryAck; an error means it was
+	// not, so no acknowledgement is sent and the stream ends (R21, R27).
+	// nil Deliver acknowledges nothing (M1: the control plane re-sends).
+	Deliver func(*agentapiv1.DeliveryContent) error
 	// OnWelcome runs after the first valid Welcome of each stream, for
 	// agent-identity R18a (StateDir.AfterHandshake). Nil skips it.
 	OnWelcome func()
