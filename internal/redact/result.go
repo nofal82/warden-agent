@@ -27,24 +27,29 @@ var resultEnabled = map[protoreflect.Name]bool{"service_restart": true}
 // variants whose redaction is enabled are redacted; every other variant
 // is refused with ErrResultNotRedactable, so the caller omits it.
 // It never changes r.
-func (p *Pipeline) RedactResult(ctx context.Context, r *wardenv1.PrimitiveResult) (*wardenv1.PrimitiveResult, error) {
+func (p *Pipeline) RedactResult(ctx context.Context, r *wardenv1.PrimitiveResult) (out *wardenv1.PrimitiveResult, err error) {
+	defer func() {
+		if recover() != nil { // R35: a panic is recovered per item
+			out, err = nil, p.resultDrop(pubredact.TText, "ERROR")
+		}
+	}()
 	if r == nil || r.GetResult() == nil {
-		return nil, fmt.Errorf("%w: no result", ErrResultNotRedactable)
+		return nil, p.refuse("no result")
 	}
 	m := r.GetResult().ProtoReflect()
 	od := m.Descriptor().Oneofs().ByName("result")
 	if od == nil {
-		return nil, fmt.Errorf("%w: no result oneof", ErrResultNotRedactable)
+		return nil, p.refuse("no result oneof")
 	}
 	f := m.WhichOneof(od)
 	if f == nil || !resultEnabled[f.Name()] {
-		return nil, fmt.Errorf("%w: variant not enabled", ErrResultNotRedactable)
+		return nil, p.refuse("variant not enabled")
 	}
-	out := proto.Clone(r).(*wardenv1.PrimitiveResult)
-	if err := p.RedactMessage(ctx, out); err != nil {
+	c := proto.Clone(r).(*wardenv1.PrimitiveResult)
+	if err := p.RedactMessage(ctx, c); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return c, nil
 }
 
 // RedactMessage redacts m in place by the redact_class of each string
@@ -63,7 +68,7 @@ func (p *Pipeline) RedactMessage(ctx context.Context, m proto.Message) (err erro
 		return p.resultDrop(pubredact.TText, "RULES_UNAVAILABLE")
 	}
 	if m == nil {
-		return fmt.Errorf("%w: no message", ErrResultNotRedactable)
+		return p.refuse("no message")
 	}
 	return p.redactFields(ctx, m.ProtoReflect(), 0)
 }
@@ -74,12 +79,17 @@ const maxResultDepth = 8
 
 func (p *Pipeline) redactFields(ctx context.Context, m protoreflect.Message, depth int) error {
 	if depth > maxResultDepth {
-		return fmt.Errorf("%w: nested too deep", ErrResultNotRedactable)
+		return p.refuse("nested too deep")
 	}
 	// Unknown fields are never scanned, so a message carrying any is
 	// refused rather than forwarded with unread bytes.
 	if len(m.GetUnknown()) > 0 {
-		return fmt.Errorf("%w: unknown fields", ErrResultNotRedactable)
+		return p.refuse("unknown fields")
+	}
+	// Extensions are not among Fields(), so a message that can carry any
+	// is refused rather than walked partly (proto3 results declare none).
+	if m.Descriptor().ExtensionRanges().Len() > 0 {
+		return p.refuse("extension ranges")
 	}
 	fields := m.Descriptor().Fields()
 	for i := range fields.Len() {
@@ -93,7 +103,7 @@ func (p *Pipeline) redactFields(ctx context.Context, m protoreflect.Message, dep
 
 func (p *Pipeline) redactField(ctx context.Context, m protoreflect.Message, fd protoreflect.FieldDescriptor, depth int) error {
 	if fd.IsMap() {
-		return fmt.Errorf("%w: map field %s", ErrResultNotRedactable, fd.Name())
+		return p.refuse("map field %s", fd.Name())
 	}
 	switch fd.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
@@ -112,13 +122,13 @@ func (p *Pipeline) redactField(ctx context.Context, m protoreflect.Message, fd p
 		return p.redactFields(ctx, m.Mutable(fd).Message(), depth+1)
 	case protoreflect.BytesKind:
 		if classOf(fd) != wardenv1.RedactFieldClass_REDACT_FIELD_CLASS_X {
-			return fmt.Errorf("%w: bytes field %s is not class X", ErrResultNotRedactable, fd.Name())
+			return p.refuse("bytes field %s is not class X", fd.Name())
 		}
 		return nil
 	case protoreflect.StringKind:
 		f, ok := stringField(fd)
 		if !ok {
-			return fmt.Errorf("%w: string field %s has no T class and limit", ErrResultNotRedactable, fd.Name())
+			return p.refuse("string field %s has no T class and limit", fd.Name())
 		}
 		return p.redactStrings(ctx, m, fd, f)
 	default: // enums, numbers, booleans: structural (R7)
@@ -161,6 +171,13 @@ func (p *Pipeline) redactStrings(ctx context.Context, m protoreflect.Message, fd
 	}
 	m.Set(fd, protoreflect.ValueOfString(out))
 	return nil
+}
+
+// refuse counts a typed result the walker will not finish as an ERROR drop
+// (R41; typed results as a whole are counted under TText) and returns it
+// as ErrResultNotRedactable. The detail names fields, never content.
+func (p *Pipeline) refuse(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{p.resultDrop(pubredact.TText, "ERROR")}, args...)...)
 }
 
 // resultDrop counts the drop (R41) and returns it as ErrResultNotRedactable.

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -583,4 +584,48 @@ func FuzzRedactMessage(f *testing.F) {
 			}
 		})
 	})
+}
+
+// Redaction R41 (spec check): a typed result refused before any scan is
+// still counted, as an ERROR drop of class TText.
+func TestRedactResultRefusalCounted(t *testing.T) {
+	t.Parallel()
+	p := redact.New(redact.NewRedactor(), nil)
+	before := p.Dropped(pubredact.TText, "ERROR")
+	if _, err := p.RedactResult(context.Background(), &wardenv1.PrimitiveResult{}); !errors.Is(err, redact.ErrResultNotRedactable) {
+		t.Fatalf("RedactResult(no variant) = %v, want ErrResultNotRedactable", err)
+	}
+	if got := p.Dropped(pubredact.TText, "ERROR"); got != before+1 {
+		t.Fatalf("TText ERROR drops %d, want %d", got, before+1)
+	}
+}
+
+// Security review: the redactor's own unknown-field check, independent of
+// the strict decode before it. A canary in unknown bytes of the nested
+// ServiceStatusResult never comes back.
+func TestRedactResultUnknownFieldsRefused(t *testing.T) {
+	t.Parallel()
+	in := restartResult()
+	before := in.GetResult().GetServiceRestart().GetBefore()
+	before.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 99, protowire.BytesType), resCanary()))
+	out, err := resultPipeline().RedactResult(context.Background(), in)
+	if !errors.Is(err, redact.ErrResultNotRedactable) || out != nil {
+		t.Fatalf("RedactResult(unknown fields) = %v, %v; want refused", out, err)
+	}
+}
+
+// Security review L2: variants whose paths or users need the R12a
+// pseudonyms stay refused until those are wired.
+func TestRedactResultPseudonymVariantsRefused(t *testing.T) {
+	t.Parallel()
+	for name, tr := range map[string]*wardenv1.TypedResult{
+		"fs_largest_entries": {Result: &wardenv1.TypedResult_FsLargestEntries{FsLargestEntries: &wardenv1.FsLargestEntriesResult{}}},
+	} {
+		if _, err := resultPipeline().RedactResult(context.Background(), primitive(tr)); !errors.Is(err, redact.ErrResultNotRedactable) {
+			t.Errorf("%s: RedactResult = %v, want refused", name, err)
+		}
+	}
+	if err := resultPipeline().RedactMessage(context.Background(), nil); !errors.Is(err, redact.ErrResultNotRedactable) {
+		t.Errorf("RedactMessage(nil) = %v, want refused", err)
+	}
 }
