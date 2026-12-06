@@ -387,9 +387,10 @@ func benignEvent(t *testing.T) string {
 }
 
 // TestWorstCaseTime bounds the real cost of the worst inputs by
-// timingGateBound (the intake ItemDeadline, 50 ms), measured as this
-// process's CPU time (cpuNow, issue #102) so load from other processes
-// cannot fail it and cannot hide an overrun. Under the race
+// timingGateBound (the intake ItemDeadline, 50 ms), measured as elapsed
+// time minus this thread's wait for a CPU (costOf, issue #102), so load
+// from other processes cannot fail it, while work and blocking still
+// count. Under the race
 // detector (about 30x slower) or coverage the inputs still run and their
 // errors are checked, but the wall-clock bound is asserted only in a
 // plain build: CI runs this test in a separate step without -race
@@ -418,9 +419,8 @@ func TestWorstCaseTime(t *testing.T) {
 	for _, c := range cases {
 		best := time.Duration(1 << 62)
 		for i := 0; i < 3; i++ {
-			start := cpuNow(t)
-			_, _, err := red.Redact(bg, c.f, c.in, fuzzPseudonymizer)
-			el := cpuNow(t) - start
+			var err error
+			el := costOf(t, func() { _, _, err = red.Redact(bg, c.f, c.in, fuzzPseudonymizer) })
 			best = min(best, el)
 			if err != nil && (c.mustNil || !isKnownErr(err)) {
 				t.Fatalf("%s: error %v", c.name, err)
@@ -430,13 +430,17 @@ func TestWorstCaseTime(t *testing.T) {
 			t.Errorf("%s: %v per item, over %v", c.name, best, limit)
 		}
 	}
-	// With the production deadline check running on a clock that counts
-	// work (CPU time), a benign maximum-size event finishes inside the
-	// default deadline (not asserted under the race detector, which is
+	// With the production deadline check running on the same load-free
+	// clock, a benign maximum-size event finishes inside the default
+	// deadline (not asserted under the race detector, which is
 	// 5-10x slower, nor under coverage instrumentation). New() itself uses
 	// the real clock (TestNewUsesRealClock).
 	if wallClockChecked() {
-		if _, _, err := New(WithClock(cpuClock(t))).Redact(bg, Field{Class: EText, MaxBytes: ExtractMaxBytes}, benignEvent(t), nil); err != nil {
+		var err error
+		withLockedThread(func() {
+			_, _, err = New(WithClock(loadFreeClock())).Redact(bg, Field{Class: EText, MaxBytes: ExtractMaxBytes}, benignEvent(t), nil)
+		})
+		if err != nil {
 			t.Errorf("benign 64 KiB event within the default deadline: %v", err)
 		}
 	}
