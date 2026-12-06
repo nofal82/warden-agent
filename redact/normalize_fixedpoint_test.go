@@ -188,9 +188,9 @@ func TestRedactPassCapFailsFast(t *testing.T) {
 			if err := red.Err(); err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			start := time.Now()
+			start := cpuNow(t)
 			out, _, err := red.Redact(bg, fieldFor(c), in, nil)
-			el := time.Since(start)
+			el := cpuNow(t) - start // work, not waiting (issue #102)
 			if !errors.Is(err, ErrNormPasses) || errors.Is(err, ErrInternal) || out != "" {
 				t.Errorf("%s, %s: (%q, %v), want ErrNormPasses (pass cap), not the deadline or ErrInternal", name, className(c), out, err)
 			}

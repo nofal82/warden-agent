@@ -387,7 +387,9 @@ func benignEvent(t *testing.T) string {
 }
 
 // TestWorstCaseTime bounds the real cost of the worst inputs by
-// timingGateBound (the intake ItemDeadline, 50 ms). Under the race
+// timingGateBound (the intake ItemDeadline, 50 ms), measured as this
+// process's CPU time (cpuNow, issue #102) so load from other processes
+// cannot fail it and cannot hide an overrun. Under the race
 // detector (about 30x slower) or coverage the inputs still run and their
 // errors are checked, but the wall-clock bound is asserted only in a
 // plain build: CI runs this test in a separate step without -race
@@ -416,9 +418,9 @@ func TestWorstCaseTime(t *testing.T) {
 	for _, c := range cases {
 		best := time.Duration(1 << 62)
 		for i := 0; i < 3; i++ {
-			start := time.Now()
+			start := cpuNow(t)
 			_, _, err := red.Redact(bg, c.f, c.in, fuzzPseudonymizer)
-			el := time.Since(start)
+			el := cpuNow(t) - start
 			best = min(best, el)
 			if err != nil && (c.mustNil || !isKnownErr(err)) {
 				t.Fatalf("%s: error %v", c.name, err)
@@ -428,13 +430,31 @@ func TestWorstCaseTime(t *testing.T) {
 			t.Errorf("%s: %v per item, over %v", c.name, best, limit)
 		}
 	}
-	// With the real clock, a benign maximum-size event finishes inside the
-	// deadline (not asserted under the race detector, which is 5-10x slower,
-	// nor under coverage instrumentation, which also slows it down).
+	// With the production deadline check running on a clock that counts
+	// work (CPU time), a benign maximum-size event finishes inside the
+	// default deadline (not asserted under the race detector, which is
+	// 5-10x slower, nor under coverage instrumentation). New() itself uses
+	// the real clock (TestNewUsesRealClock).
 	if wallClockChecked() {
-		if _, _, err := New().Redact(bg, Field{Class: EText, MaxBytes: ExtractMaxBytes}, benignEvent(t), nil); err != nil {
-			t.Errorf("benign 64 KiB event with the real clock: %v", err)
+		if _, _, err := New(WithClock(cpuClock(t))).Redact(bg, Field{Class: EText, MaxBytes: ExtractMaxBytes}, benignEvent(t), nil); err != nil {
+			t.Errorf("benign 64 KiB event within the default deadline: %v", err)
 		}
+	}
+}
+
+// TestNewUsesRealClock: the deadline of a Redactor built without
+// WithClock runs on the real clock (R36). The timing gates swap in a CPU
+// clock, so this keeps the production wiring checked exactly.
+func TestNewUsesRealClock(t *testing.T) {
+	t.Parallel()
+	r := New()
+	if r.cfg.now == nil {
+		t.Fatal("New(): no clock")
+	}
+	before := time.Now()
+	got := r.cfg.now()
+	if got.Before(before) || got.Sub(before) > time.Second {
+		t.Fatalf("New() clock = %v, want the real time (about %v)", got, before)
 	}
 }
 
