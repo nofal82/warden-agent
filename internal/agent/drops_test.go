@@ -23,10 +23,16 @@ const (
 	cUnsigned = agentapiv1.RedactClass_REDACT_CLASS_UNSIGNED_BODY
 )
 
+// drops is a source returning (class, count) pairs in the given order.
 func drops(kv ...any) func() []*agentapiv1.RedactDropCount {
 	var out []*agentapiv1.RedactDropCount
-	for i := 0; i < len(kv); i += 2 {
-		out = append(out, &agentapiv1.RedactDropCount{Class: kv[i].(agentapiv1.RedactClass), Dropped: kv[i+1].(uint64)})
+	var class agentapiv1.RedactClass
+	for i, v := range kv {
+		if i%2 == 0 {
+			class = v.(agentapiv1.RedactClass)
+			continue
+		}
+		out = append(out, &agentapiv1.RedactDropCount{Class: class, Dropped: v.(uint64)})
 	}
 	return func() []*agentapiv1.RedactDropCount { return out }
 }

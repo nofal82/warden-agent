@@ -140,10 +140,11 @@ func Serve(ctx context.Context, deps Deps) error {
 		Outbox:            box,
 		Telemetry:         tel.Source,
 		TelemetryStats:    tel.Stats,
-		RedactDrops:       tel.Drops,
-		OnWelcome:         func() { afterHandshake(logger(deps.Log), d, id) },
-		OnEnd:             reportEnd(logger(deps.Log)),
-		Now:               deps.Now,
+		// R41a: every redaction source of the agent, not only log collection.
+		RedactDrops: HealthDrops(tel.Drops, link.Drops),
+		OnWelcome:   func() { afterHandshake(logger(deps.Log), d, id) },
+		OnEnd:       reportEnd(logger(deps.Log)),
+		Now:         deps.Now,
 	}
 	return deps.Connect(ctx, cfg)
 }
@@ -262,7 +263,7 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 		log.Warn("agent: executor unavailable at start")
 	}
 	go m.Run(ctx)
-	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay}
+	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops)}
 }
 
 // caHashes is R40: the SHA-256 of each certificate in controlplane-ca.pem,
