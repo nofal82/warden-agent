@@ -169,6 +169,8 @@ func startStream(t *testing.T, p streamPKI, script func(s *session) error) *stre
 	t.Helper()
 	pool := x509.NewCertPool()
 	pool.AddCert(p.agentCA.cert)
+	// No Time: crypto/tls checks the client chain against the real clock,
+	// so that chain must never expire (TestStreamClientChainCannotExpire).
 	cfg := &tls.Config{
 		Certificates: []tls.Certificate{p.server},
 		ClientCAs:    pool,
