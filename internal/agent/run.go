@@ -171,6 +171,9 @@ type ExecutorLink struct {
 	Client    Executor
 	Status    StatusRequester
 	Relay     *Relay
+	// Drops is the link's part of HealthReport field 10: the typed-result
+	// pipeline and the relay's withheld bodies (redaction §4.6a).
+	Drops func() []*agentapiv1.RedactDropCount
 }
 
 func (l ExecutorLink) available() func() bool {
