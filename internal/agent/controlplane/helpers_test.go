@@ -39,6 +39,14 @@ const (
 // testNow is the fixed clock of the client's certificate checks.
 var testNow = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 
+// neverExpires is the latest time X.509 can encode (RFC 5280 §4.1.2.5).
+// Certificates that a peer checks against the real clock, not testNow
+// (the fake stream server's crypto/tls client verification), end here,
+// so the fixtures cannot expire however late the tests run (issue #103).
+// Their NotBefore stays at or before testNow, so the window holds at
+// testNow and at any real time after it.
+var neverExpires = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
 func fixedNow() time.Time { return testNow }
 
 // --- PKI, generated at runtime -------------------------------------------
@@ -66,7 +74,7 @@ func newCA(t testing.TB, cn string) testCA {
 		SerialNumber:          big.NewInt(serial.Add(1)),
 		Subject:               pkix.Name{CommonName: cn},
 		NotBefore:             testNow.Add(-24 * time.Hour),
-		NotAfter:              testNow.Add(365 * 24 * time.Hour),
+		NotAfter:              neverExpires, // also the agent CA the fake server checks by the real clock
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

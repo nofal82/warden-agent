@@ -67,7 +67,7 @@ func newStreamPKI(t *testing.T) streamPKI {
 		Subject:               pkix.Name{CommonName: streamServerID},
 		URIs:                  []*url.URL{u},
 		NotBefore:             testNow.Add(-time.Hour),
-		NotAfter:              testNow.Add(30 * 24 * time.Hour),
+		NotAfter:              neverExpires, // checked by the fake server against the real clock (#103)
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
