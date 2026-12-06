@@ -7,8 +7,8 @@ import (
 	agentapiv1 "github.com/nofal82/warden-agent/api/proto/warden/agentapi/v1"
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/agent"
-	iredact "github.com/nofal82/warden-agent/internal/redact"
 	"github.com/nofal82/warden-agent/internal/ipc"
+	iredact "github.com/nofal82/warden-agent/internal/redact"
 )
 
 // Security review of #101, MEDIUM: every typed result omitted for

@@ -225,6 +225,7 @@ type Relay struct {
 	now         func() time.Time
 	counts      struct {
 		withheld, withheldError, rulesUnavailable, resultOmitted, notQueued atomic.Uint64
+		resultUncounted                                                     atomic.Uint64
 	}
 }
 
@@ -271,11 +272,22 @@ func (r *Relay) OnSent(t ipc.Type) func(ipc.Reply, error) {
 	kind := KindOf(t)
 	return func(rep ipc.Reply, err error) {
 		var p *agentapiv1.OutboxPayload
-		if err == nil {
-			p, err = BuildReport(context.Background(), kind, rep, r.cfg.Scan, r.cfg.Redact)
+		// counted: the redaction pipeline itself counted a drop for this
+		// reply's typed result (it refused it), so the relay does not.
+		var counted bool
+		redactFn := r.cfg.Redact
+		if redactFn != nil {
+			redactFn = func(ctx context.Context, pr *wardenv1.PrimitiveResult) (*wardenv1.PrimitiveResult, error) {
+				out, err := r.cfg.Redact(ctx, pr)
+				counted = err != nil
+				return out, err
+			}
 		}
 		if err == nil {
-			r.count(p)
+			p, err = BuildReport(context.Background(), kind, rep, r.cfg.Scan, redactFn)
+		}
+		if err == nil {
+			r.count(p, counted)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -401,8 +413,12 @@ func (r *Relay) put(p *agentapiv1.OutboxPayload) {
 	}
 }
 
-// count records what BuildReport withheld or omitted (redaction R41).
-func (r *Relay) count(p *agentapiv1.OutboxPayload) {
+// count records what BuildReport withheld or omitted (redaction R41). A
+// typed result omitted for REDACTION that the pipeline did not count (it
+// did not decode, failed its declaration check before or after
+// redaction, or no redaction is configured) is counted here, so every
+// such omission reaches redact_drops once (§4.6a).
+func (r *Relay) count(p *agentapiv1.OutboxPayload, counted bool) {
 	sr := p.GetSignedReply()
 	switch sr.GetUnsignedBodyWithheld() {
 	case agentapiv1.WithheldReason_WITHHELD_REASON_REDACTION_MATCH:
@@ -414,6 +430,9 @@ func (r *Relay) count(p *agentapiv1.OutboxPayload) {
 	}
 	if sr.GetPrimitiveResultOmitted() {
 		r.counts.resultOmitted.Add(1)
+		if sr.GetPrimitiveResultOmittedReason() == agentapiv1.OmitReason_OMIT_REASON_REDACTION && !counted {
+			r.counts.resultUncounted.Add(1)
+		}
 	}
 }
 
@@ -421,6 +440,9 @@ func (r *Relay) count(p *agentapiv1.OutboxPayload) {
 // agent-api R28): never any content.
 type RelayCounts struct {
 	Withheld, WithheldError, RulesUnavailable, ResultOmitted, NotQueued uint64
+	// ResultUncounted: typed results omitted for REDACTION that the
+	// redaction pipeline did not count (reported as T_TEXT).
+	ResultUncounted uint64
 }
 
 // Counts returns the counters.
@@ -428,7 +450,7 @@ func (r *Relay) Counts() RelayCounts {
 	return RelayCounts{
 		Withheld: r.counts.withheld.Load(), WithheldError: r.counts.withheldError.Load(),
 		RulesUnavailable: r.counts.rulesUnavailable.Load(), ResultOmitted: r.counts.resultOmitted.Load(),
-		NotQueued: r.counts.notQueued.Load(),
+		NotQueued: r.counts.notQueued.Load(), ResultUncounted: r.counts.resultUncounted.Load(),
 	}
 }
 

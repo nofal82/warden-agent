@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"math"
 	"slices"
 
 	agentapiv1 "github.com/nofal82/warden-agent/api/proto/warden/agentapi/v1"
@@ -41,14 +42,27 @@ func HealthDrops(sources ...func() []*agentapiv1.RedactDropCount) func() []*agen
 	}
 }
 
-// Drops is the relay's part of HealthReport field 10: every unsigned body
-// withheld since start (match, error or rules unavailable), as class
-// UNSIGNED_BODY (redaction §4.6a, R18).
+// Drops is the relay's part of HealthReport field 10 (redaction §4.6a):
+// every unsigned body withheld since start (match, error or rules
+// unavailable) as UNSIGNED_BODY (R18), and every typed result omitted for
+// REDACTION that the redaction pipeline did not count itself as T_TEXT
+// (the class the pipeline counts whole-result refusals under).
 func (r *Relay) Drops() []*agentapiv1.RedactDropCount {
 	c := r.Counts()
-	n := c.Withheld + c.WithheldError + c.RulesUnavailable
-	if n == 0 {
-		return nil
+	var out []*agentapiv1.RedactDropCount
+	if n := c.ResultUncounted; n > 0 {
+		out = append(out, &agentapiv1.RedactDropCount{Class: agentapiv1.RedactClass_REDACT_CLASS_T_TEXT, Dropped: min(n, maxDropCount)})
 	}
-	return []*agentapiv1.RedactDropCount{{Class: agentapiv1.RedactClass_REDACT_CLASS_UNSIGNED_BODY, Dropped: min(n, maxDropCount)}}
+	if n := satAdd(satAdd(c.Withheld, c.WithheldError), c.RulesUnavailable); n > 0 {
+		out = append(out, &agentapiv1.RedactDropCount{Class: agentapiv1.RedactClass_REDACT_CLASS_UNSIGNED_BODY, Dropped: min(n, maxDropCount)})
+	}
+	return out
+}
+
+// satAdd adds without wrapping.
+func satAdd(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
 }
