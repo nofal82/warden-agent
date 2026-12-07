@@ -1,0 +1,62 @@
+# warden-agent: unprivileged; never root (decision 0003).
+# Exactly agent-packaging.md §4.7.1 (R4). Do not edit one directive
+# without changing the spec first: every line is a containment layer.
+[Unit]
+Description=Warden agent
+# Start after the executor without depending on it (R9): the agent keeps
+# running and reports EXECUTOR_UNAVAILABLE while the executor is down.
+# No network-online.target: the agent retries its dial instead.
+After=warden-executor.service
+Wants=warden-executor.service
+# [Unit], not [Service]: systemd ignores it there. Never start without the
+# size-limited outbox filesystem (R29).
+RequiresMountsFor=/var/lib/warden-agent/outbox
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/warden/warden-agent
+User=warden-agent
+Group=warden-agent
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/warden-agent
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
+KeyringMode=private
+# Per-boot instance ID: kept across restarts, cleared at boot (R7).
+RuntimeDirectory=warden-agent
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Ceilings, not targets (R5, R6). The 250 ms redaction deadline (redaction
+# R36) is derived from CPUQuota=10%. No GOMEMLIMIT: the agent derives its
+# soft limit from the cgroup limit (agent-api R44a).
+CPUQuota=10%
+MemoryMax=128M
+MemoryLimit=128M
+TasksMax=64
+# Longer than LATE_REPLY_LIMIT for EXECUTE (370 s, agent-api R28a) (R8).
+TimeoutStopSec=400s
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

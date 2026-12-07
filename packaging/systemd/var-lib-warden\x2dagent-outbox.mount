@@ -1,0 +1,17 @@
+# The agent's outbox filesystem: 96 MiB, so a full outbox can never fill
+# the server's disk (agent-api R33). agent-packaging.md §4.7.3, R28.
+# Root creates, formats and first mounts the image (packaging/README.md);
+# the installer writes this unit so it is mounted after every reboot.
+[Unit]
+Description=Warden agent outbox filesystem
+
+[Mount]
+What=/var/lib/warden-agent-outbox.img
+Where=/var/lib/warden-agent/outbox
+Type=ext4
+# nofail (R30a): a corrupt or missing image never delays or fails the
+# boot; only the agent does not start.
+Options=loop,nodev,nosuid,noexec,nofail
+
+[Install]
+WantedBy=multi-user.target
