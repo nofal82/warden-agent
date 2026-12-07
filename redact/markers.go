@@ -39,7 +39,12 @@ func (r *Redactor) isMarkerText(t string) bool {
 // spaces, so a value detector that stops at a space sees only "[LINE";
 // only the whole marker is skipped, never a value that merely starts with
 // it (issue #41).
-func exactLineDropped(s string, start int) bool {
+func exactLineDropped(s string, start, end int) bool {
+	// The span must lie inside the marker, so a detector whose span runs
+	// past it (a future multi-line one) is never skipped whole.
+	if end > start+len(LineDroppedText) {
+		return false
+	}
 	rest := s[start:]
 	if len(rest) < len(LineDroppedText) || rest[:len(LineDroppedText)] != LineDroppedText {
 		return false

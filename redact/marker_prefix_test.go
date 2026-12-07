@@ -11,6 +11,7 @@ package redact
 
 import (
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -285,4 +286,52 @@ func mpNoWordStart(c Class, in, secret string) bool {
 	}
 	i := strings.Index(n, secret)
 	return i > 0 && strings.HasPrefix(secret, "AK") && isWordByte(n[i-1])
+}
+
+// Security review of #41: the R32 post-check drop (homeFirstSettled) fires
+// on a first component that a detector turned into "<marker> <raw text>",
+// and leaves benign HomeRoot paths alone.
+func TestHomeFirstSettledDrop(t *testing.T) {
+	f := Field{Class: TPath, MaxBytes: typedMax, HomeRoot: true}
+	tok := "wdn1" + "_" + strings.Repeat("0", 43)
+	// Only a detector whose span extends over the leading "/" (the token,
+	// issue #14) puts a marker into the first component.
+	for _, in := range []string{"/" + tok + " x/y", "/" + tok + ",x"} {
+		if out, _, err := testRedactor().Redact(bg, f, in, nil); !errors.Is(err, ErrPostCheck) {
+			t.Errorf("%q: (%q, %v), want ErrPostCheck (marker followed by raw text)", strings.ReplaceAll(in, tok, "<TOKEN>"), out, err)
+		}
+	}
+	for _, in := range []string{"alice/My Files/x", "john smith/x", mpPseudonymShape() + " x/y", "/" + tok + " /y", "/" + tok + "/y", "/" + akia() + " x/y"} {
+		if out, _, err := testRedactor().Redact(bg, f, in, fuzzPseudonymizer); err != nil {
+			t.Errorf("%q: dropped (%v); a benign or settled path must not be", strings.ReplaceAll(in, tok, "<TOKEN>"), err)
+		} else if again, _, err := testRedactor().Redact(bg, f, out, fuzzPseudonymizer); err != nil || again != out {
+			t.Errorf("%q: second pass (%q, %v) over %q: not a fixed point", strings.ReplaceAll(in, tok, "<TOKEN>"), again, err, out)
+		}
+	}
+}
+
+// Security review of #41: only the exact dropped-line text, ending the
+// item or its line, is skipped after a key; anything longer or different
+// is redacted, and a secret on the next line is still found.
+func TestExactLineDroppedNegatives(t *testing.T) {
+	sec := mpValue()
+	for _, c := range []Class{EText, TText} {
+		for _, in := range []string{
+			"DB_PASSWORD=" + LineDroppedText + "x",
+			"DB_PASSWORD=" + LineDroppedText + "\"",
+		} {
+			out, _, err := testRedactor().Redact(bg, fieldFor(c), in, nil)
+			if err == nil && strings.Contains(out, "DB_PASSWORD="+LineDroppedText) {
+				t.Errorf("%s: %q kept as the marker: %q", className(c), in, out)
+			}
+		}
+		if c != EText {
+			continue // T-TEXT has no lines: a newline becomes a space (§4.2)
+		}
+		in := "DB_PASSWORD=" + LineDroppedText + "\nDB_PASSWORD=" + sec
+		out, _, err := testRedactor().Redact(bg, fieldFor(c), in, nil)
+		if err != nil || strings.Contains(out, sec) || !strings.Contains(out, "DB_PASSWORD="+LineDroppedText+"\n") {
+			t.Errorf("%s: marker line then a secret line: (%q, %v)", className(c), strings.ReplaceAll(out, sec, "<SECRET>"), err)
+		}
+	}
 }
