@@ -732,8 +732,11 @@ func lastN(s string, n int) string {
 	return s[len(s)-n:]
 }
 
-// timingGateBound is the wall-clock bound of the plain-build timing gates
-// (TestWorstCaseTime, the normalisation pass-cap test). It is pinned to
+// timingGateBound is the bound of the plain-build timing gates
+// (TestWorstCaseTime, the normalisation pass-cap test), on elapsed time
+// minus the thread's wait for a CPU (costOf, issue #102). The
+// "wall-clock" names below and the Makefile's WARDEN_REQUIRE_WALLCLOCK
+// step predate that measure and keep their meaning. It is pinned to
 // the intake ItemDeadline (50 ms), not to the agent's AgentItemDeadline
 // (250 ms, #52): the larger agent budget absorbs scheduling stalls on a
 // loaded server, it must not loosen the cost bound the gates prove.
