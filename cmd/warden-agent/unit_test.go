@@ -138,6 +138,60 @@ func TestAgentUnitIsSpec(t *testing.T) {
 	diffUnit(t, "warden-agent.service", readUnit(t, "warden-agent.service"), want)
 }
 
+// TestExecutorUnitIsSpec: §4.7.2, R10, R34 (cmd/warden-executor's test
+// pins only the security-critical subset; this one is the whole table).
+func TestExecutorUnitIsSpec(t *testing.T) {
+	want := unit{
+		"[Unit] Description": "Warden executor",
+
+		"[Service] Type":                    "simple",
+		"[Service] ExecStart":               "/usr/local/libexec/warden/warden-executor",
+		"[Service] NoNewPrivileges":         "yes",
+		"[Service] CapabilityBoundingSet":   "CAP_CHOWN",
+		"[Service] AmbientCapabilities":     "",
+		"[Service] PrivateNetwork":          "yes",
+		"[Service] RestrictAddressFamilies": "AF_UNIX",
+		"[Service] IPAddressDeny":           "any",
+		"[Service] ProtectSystem":           "strict",
+		"[Service] ReadWritePaths":          "/etc/warden-executor /var/lib/warden-executor",
+		"[Service] StateDirectory":          "warden-executor",
+		"[Service] StateDirectoryMode":      "0700",
+		"[Service] RuntimeDirectory":        "warden-executor",
+		"[Service] RuntimeDirectoryMode":    "0750",
+		"[Service] ProtectHome":             "yes",
+		"[Service] PrivateTmp":              "yes",
+		"[Service] PrivateDevices":          "yes",
+		"[Service] ProtectKernelTunables":   "yes",
+		"[Service] ProtectKernelModules":    "yes",
+		"[Service] ProtectKernelLogs":       "yes",
+		"[Service] ProtectControlGroups":    "yes",
+		"[Service] ProtectClock":            "yes",
+		"[Service] ProtectHostname":         "yes",
+		"[Service] RestrictNamespaces":      "yes",
+		"[Service] RestrictRealtime":        "yes",
+		"[Service] RestrictSUIDSGID":        "yes",
+		"[Service] LockPersonality":         "yes",
+		"[Service] MemoryDenyWriteExecute":  "yes",
+		"[Service] SystemCallArchitectures": "native",
+		"[Service] SystemCallFilter":        "@system-service",
+		"[Service] UMask":                   "0077",
+		"[Service] LimitCORE":               "0",
+		"[Service] KeyringMode":             "private",
+		"[Service] CPUQuota":                "10%",
+		"[Service] MemoryMax":               "64M",
+		"[Service] MemoryLimit":             "64M",
+		"[Service] TasksMax":                "256",
+		"[Service] MemorySwapMax":           "0",
+		"[Service] KillMode":                "mixed",
+		"[Service] TimeoutStopSec":          "330s",
+		"[Service] Restart":                 "on-failure",
+		"[Service] RestartSec":              "5s",
+
+		"[Install] WantedBy": "multi-user.target",
+	}
+	diffUnit(t, "warden-executor.service", readUnit(t, "warden-executor.service"), want)
+}
+
 // TestOutboxMountUnitIsSpec: §4.7.3, R28, R30a (nofail, the only change
 // from the M1 mount unit).
 func TestOutboxMountUnitIsSpec(t *testing.T) {

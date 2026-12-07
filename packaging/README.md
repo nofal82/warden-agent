@@ -10,8 +10,8 @@ around the installer. Specified in `~/cloudvertex/warden/specs/agent-packaging.m
 | `systemd/warden-executor.service` | §4.7.2 (R10, R34) |
 | `systemd/var-lib-warden\x2dagent-outbox.mount` | §4.7.3 (R28, R30a) |
 
-Each unit is exactly the spec's table; `cmd/warden-agent/unit_test.go` and
-`cmd/warden-executor/main_test.go` check it. Change the spec first, then the
+Each unit is exactly the spec's table, checked directive by directive by
+`cmd/warden-agent/unit_test.go`. Change the spec first, then the
 unit. There is no `warden-executor.socket`: the executor binds its own
 sockets (R11). The installer (`warden-admin install`) writes these units to
 `/etc/systemd/system/` (root, `0644`) as its last step; it never runs
@@ -52,8 +52,8 @@ them as root.
    ```
    install -d -o warden-agent -g warden-agent -m 0700 /var/lib/warden-agent
    install -d -o root -g root -m 0755 /var/lib/warden-agent/outbox
+   install -o root -g root -m 0600 /dev/null /var/lib/warden-agent-outbox.img
    truncate -s 96M /var/lib/warden-agent-outbox.img
-   chmod 0600 /var/lib/warden-agent-outbox.img
    mkfs.ext4 -q /var/lib/warden-agent-outbox.img
    mount -o loop,nodev,nosuid,noexec /var/lib/warden-agent-outbox.img /var/lib/warden-agent/outbox
    ```
@@ -62,7 +62,8 @@ them as root.
    96 MiB with no `queue` entry (R29). It then creates `queue/` and
    writes the mount unit, so the image is mounted after every reboot.
    `nofail` means a corrupt image never stops the boot; only the agent
-   does not start (R30a).
+   does not start (R30a). The mount unit is not enabled on its own: the
+   agent unit's `RequiresMountsFor=` pulls it in at every start.
 
 ## After the installer (root, §5.2 step 1)
 
@@ -89,10 +90,12 @@ only Warden's own paths (R37):
 
 1. `systemctl disable --now warden-agent.service`, then
    `systemctl disable --now warden-executor.service`.
-2. `umount /var/lib/warden-agent/outbox`; `rm /var/lib/warden-agent-outbox.img`.
+2. `umount /var/lib/warden-agent/outbox`. Stop here if it fails (still
+   busy); otherwise `rm /var/lib/warden-agent-outbox.img`.
 3. Remove the three units from `/etc/systemd/system/`, then
    `systemctl daemon-reload`.
-4. Remove `/var/lib/warden-agent/`, `/etc/warden-agent/`,
+4. Remove `/run/warden-agent/` (kept across agent restarts, §4.3, R7),
+   `/var/lib/warden-agent/`, `/etc/warden-agent/`,
    `/var/lib/warden-executor/`, `/etc/warden-executor/`,
    `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`.
 5. `userdel warden-agent`; `groupdel warden-ipc` (accounts last).
