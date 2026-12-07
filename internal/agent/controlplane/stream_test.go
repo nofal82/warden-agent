@@ -67,7 +67,7 @@ func newStreamPKI(t *testing.T) streamPKI {
 		Subject:               pkix.Name{CommonName: streamServerID},
 		URIs:                  []*url.URL{u},
 		NotBefore:             testNow.Add(-time.Hour),
-		NotAfter:              testNow.Add(30 * 24 * time.Hour),
+		NotAfter:              neverExpires, // checked by the fake server against the real clock (#103)
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
@@ -169,6 +169,8 @@ func startStream(t *testing.T, p streamPKI, script func(s *session) error) *stre
 	t.Helper()
 	pool := x509.NewCertPool()
 	pool.AddCert(p.agentCA.cert)
+	// No Time: crypto/tls checks the client chain against the real clock,
+	// so that chain must never expire (TestStreamClientChainCannotExpire).
 	cfg := &tls.Config{
 		Certificates: []tls.Certificate{p.server},
 		ClientCAs:    pool,
