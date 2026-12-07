@@ -58,6 +58,26 @@ func (ps *pass) markerPrefix(s string) bool {
 	return i > 0 && ps.r.isMarkerText(s[:i])
 }
 
+// homeFirstSettled is part of the R32 post-check for a HomeRoot T-PATH:
+// when the output's first component starts with an exact marker, the text
+// after it must be empty or itself a marker or pseudonym. Otherwise a
+// detector produced "<marker> <raw text>" there (issue #14), which the
+// next pass would read as a user name (issue #41), so the item is dropped.
+func (ps *pass) homeFirstSettled(s string) bool {
+	if !ps.f.HomeRoot || ps.class != TPath || ps.f.MarkersOnly || ps.mode != modeField {
+		return true
+	}
+	first := s
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		first = s[:i]
+	}
+	if !ps.markerPrefix(first) {
+		return true
+	}
+	rest := first[strings.IndexAny(first, homeNameEnd)+1:]
+	return rest == "" || ps.r.isMarkerText(rest)
+}
+
 // userNames applies R12a to one normalised field: it returns the text and
 // the segments it inserted (markers may be shortened at a cut, R40).
 func (ps *pass) userNames(s string, p *Pseudonymizer) (string, []seg) {
@@ -104,10 +124,15 @@ func (ps *pass) userNames(s string, p *Pseudonymizer) (string, []seg) {
 			first = s[:i]
 		}
 		if ps.markerPrefix(first) {
-			// An earlier pass put a marker here (issue #14: a token
+			// An exact marker starts the component (issue #14: a token
 			// extended over the leading "/" gives
-			// "redacted-warden-enrollment-token x"): output, not a name.
-			b.WriteString(first)
+			// "redacted-warden-enrollment-token x"). The marker is kept,
+			// but the input can choose that prefix (issue #41), so the
+			// text after it is still treated as the user name; a pseudonym
+			// or marker there is kept by replace, which is the fixed point.
+			i := strings.IndexAny(first, homeNameEnd)
+			b.WriteString(first[:i+1])
+			replace(first[i+1:], labelHomeUser)
 		} else {
 			replace(first, labelHomeUser)
 		}
