@@ -140,10 +140,11 @@ func Serve(ctx context.Context, deps Deps) error {
 		Outbox:            box,
 		Telemetry:         tel.Source,
 		TelemetryStats:    tel.Stats,
-		RedactDrops:       tel.Drops,
-		OnWelcome:         func() { afterHandshake(logger(deps.Log), d, id) },
-		OnEnd:             reportEnd(logger(deps.Log)),
-		Now:               deps.Now,
+		// R41a: every redaction source of the agent, not only log collection.
+		RedactDrops: HealthDrops(tel.Drops, link.Drops),
+		OnWelcome:   func() { afterHandshake(logger(deps.Log), d, id) },
+		OnEnd:       reportEnd(logger(deps.Log)),
+		Now:         deps.Now,
 	}
 	return deps.Connect(ctx, cfg)
 }
@@ -171,6 +172,9 @@ type ExecutorLink struct {
 	Client    Executor
 	Status    StatusRequester
 	Relay     *Relay
+	// Drops is the link's part of HealthReport field 10: the typed-result
+	// pipeline and the relay's withheld bodies (redaction §4.6a).
+	Drops func() []*agentapiv1.RedactDropCount
 }
 
 func (l ExecutorLink) available() func() bool {
@@ -259,7 +263,7 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 		log.Warn("agent: executor unavailable at start")
 	}
 	go m.Run(ctx)
-	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay}
+	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops)}
 }
 
 // caHashes is R40: the SHA-256 of each certificate in controlplane-ca.pem,
