@@ -348,6 +348,9 @@ func (r *Redactor) run(ctx context.Context, f Field, m mode, in []string, p *Pse
 		if err := ps.normalisedAgain(pt.text); err != nil {
 			return nil, Report{}, err
 		}
+		if !ps.homeFirstSettled(pt.text) {
+			return nil, Report{}, ErrPostCheck
+		}
 		out[i] = pt.text
 	}
 	return out, ps.rep, nil

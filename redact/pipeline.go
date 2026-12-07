@@ -167,7 +167,7 @@ func (ps *pass) detect(s string) ([]hit, error) {
 					continue
 				}
 			}
-			if ps.r.isMarkerText(s[sp.start:sp.end]) || protectedSpan(s, d, sp) {
+			if ps.r.isMarkerText(s[sp.start:sp.end]) || exactLineDropped(s, sp.start) || protectedSpan(s, d, sp) {
 				continue
 			}
 			if d.extend && ps.mode == modeField {

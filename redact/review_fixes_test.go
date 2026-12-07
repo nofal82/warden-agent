@@ -51,9 +51,16 @@ func TestHomeRootWholeFirstComponent(t *testing.T) {
 	if want := wantPseudonym(key, labelHomeUser, name) + "/x"; out != want {
 		t.Errorf("got %q, want %q", out, want)
 	}
+	// Issue #41 (was: passed through unchanged): the input can choose the
+	// marker prefix, so the text after it is still the user name. The
+	// marker stays, "x" never leaves raw, and the output is a fixed point.
 	in := "redacted-warden-enrollment-token x/y"
-	if out, rep := mustRedact(t, f, in, p); out != in || rep.Pseudonymised != 0 {
-		t.Errorf("marker prefix: %q became %q", in, out)
+	out, rep := mustRedact(t, f, in, p)
+	if !strings.HasPrefix(out, "redacted-warden-enrollment-token ") || strings.Contains(out, " x/") || rep.Pseudonymised != 1 {
+		t.Errorf("marker prefix: %q became %q (%d pseudonyms), want the marker kept and x pseudonymised", in, out, rep.Pseudonymised)
+	}
+	if again, _ := mustRedact(t, f, out, p); again != out {
+		t.Errorf("marker prefix: second pass %q, want %q (fixed point)", again, out)
 	}
 }
 
