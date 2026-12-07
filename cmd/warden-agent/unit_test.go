@@ -9,7 +9,6 @@ package main
 import (
 	"bufio"
 	"os"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -23,7 +22,8 @@ type unit map[string]string
 
 func readUnit(t *testing.T, name string) unit {
 	t.Helper()
-	f, err := os.Open(filepath.Join(unitDir, name))
+	// The names are the fixed list of this file, not input.
+	f, err := os.OpenInRoot(unitDir, name)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

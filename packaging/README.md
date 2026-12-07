@@ -1,5 +1,114 @@
 # packaging/
 
-Hardened systemd units for warden-agent and warden-executor, the install
-script and the Ansible role for fleet installs. Specified in
-`~/cloudvertex/warden/specs/agent-packaging.md` (M1) and hardened in M5.
+The systemd units of warden-agent and warden-executor and the root steps
+around the installer. Specified in `~/cloudvertex/warden/specs/agent-packaging.md`
+(M2). Distribution packages and the Ansible role are M3 (§2).
+
+| File | Spec |
+| --- | --- |
+| `systemd/warden-agent.service` | §4.7.1 (R4–R9) |
+| `systemd/warden-executor.service` | §4.7.2 (R10, R34) |
+| `systemd/var-lib-warden\x2dagent-outbox.mount` | §4.7.3 (R28, R30a) |
+
+Each unit is exactly the spec's table; `cmd/warden-agent/unit_test.go` and
+`cmd/warden-executor/main_test.go` check it. Change the spec first, then the
+unit. There is no `warden-executor.socket`: the executor binds its own
+sockets (R11). The installer (`warden-admin install`) writes these units to
+`/etc/systemd/system/` (root, `0644`) as its last step; it never runs
+`systemctl` (R18).
+
+## Before the installer (root, §5.2 step 0)
+
+The installer checks these steps and never performs them (R3, R30). Run
+them as root.
+
+1. Compare `sha256sum warden-admin-<arch>` with the installer SHA-256
+   published beside the root key fingerprint in the offline ceremony log.
+   Stop on a mismatch (R18a).
+2. Accounts (R1, R2). The agent user is a system user with no home, no
+   password, `nologin` and no sudo rule. Its only other group is
+   `warden-ipc`, and nobody else is in that group:
+
+   ```
+   groupadd --system warden-ipc
+   useradd --system --no-create-home --shell /usr/sbin/nologin \
+     --user-group --groups warden-ipc warden-agent
+   ```
+
+   Do not add `warden-agent` to `adm`, `systemd-journal`, `docker`, `disk`,
+   `sudo`, `wheel` or any database group (R1).
+3. Check that a directory service does not hide a second account with the
+   same numbers (R3; §6 residual). Each command must print exactly one line:
+
+   ```
+   getent passwd "$(id -u warden-agent)"
+   getent group "$(getent group warden-ipc | cut -d: -f3)"
+   ```
+
+4. The agent state directory and the outbox filesystem (R28, R30): a
+   separate ext4 image of 96 MiB, so a full outbox can never fill the
+   server's disk:
+
+   ```
+   install -d -o warden-agent -g warden-agent -m 0700 /var/lib/warden-agent
+   install -d -o root -g root -m 0755 /var/lib/warden-agent/outbox
+   truncate -s 96M /var/lib/warden-agent-outbox.img
+   chmod 0600 /var/lib/warden-agent-outbox.img
+   mkfs.ext4 -q /var/lib/warden-agent-outbox.img
+   mount -o loop,nodev,nosuid,noexec /var/lib/warden-agent-outbox.img /var/lib/warden-agent/outbox
+   ```
+
+   The installer refuses unless this is a separate filesystem of at most
+   96 MiB with no `queue` entry (R29). It then creates `queue/` and
+   writes the mount unit, so the image is mounted after every reboot.
+   `nofail` means a corrupt image never stops the boot; only the agent
+   does not start (R30a).
+
+## After the installer (root, §5.2 step 1)
+
+Start the executor first, then the agent (R36):
+
+```
+systemctl daemon-reload
+systemctl enable --now warden-executor.service
+systemctl enable --now warden-agent.service
+```
+
+## Stop and start (§5.3)
+
+Stop the agent first (up to 400 s, so it can store every outstanding
+executor reply, R8), then the executor (up to 330 s, so a running action
+finishes and its result is sent, R34). Start the executor first, then the
+agent. `After=` already gives this order when both stop or start together.
+
+## Uninstall (§5.4, M2)
+
+M2 has no in-place upgrade. To change a server's build, uninstall and
+install again with a new enrollment bundle (R35, R27a). Uninstall removes
+only Warden's own paths (R37):
+
+1. `systemctl disable --now warden-agent.service`, then
+   `systemctl disable --now warden-executor.service`.
+2. `umount /var/lib/warden-agent/outbox`; `rm /var/lib/warden-agent-outbox.img`.
+3. Remove the three units from `/etc/systemd/system/`, then
+   `systemctl daemon-reload`.
+4. Remove `/var/lib/warden-agent/`, `/etc/warden-agent/`,
+   `/var/lib/warden-executor/`, `/etc/warden-executor/`,
+   `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`.
+5. `userdel warden-agent`; `groupdel warden-ipc` (accounts last).
+6. In the control plane, mark the server retired.
+
+## After a refused or interrupted install (§5.4a)
+
+A refused installer writes nothing. One stopped during its writes leaves
+inert files and no units (R33). Remove only what it wrote:
+
+- any of the three unit files;
+- `/etc/warden-agent/`;
+- `/var/lib/warden-agent/identity/` and `/var/lib/warden-agent/outbox/queue/`;
+- `/var/lib/warden-executor/` and `/etc/warden-executor/`;
+- `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`.
+
+The accounts, `/var/lib/warden-agent/`, the mount point and the mounted
+image stay. Run the installer again with a new enrollment bundle, because
+the token may already be gone.
