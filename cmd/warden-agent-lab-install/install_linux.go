@@ -172,7 +172,7 @@ func install(e env, bundleRel string) error {
 	if err != nil {
 		return err
 	}
-	defer b.wipe()
+	defer b.Wipe()
 
 	d, err := openTargets(rootFD, e)
 	if err != nil {
@@ -203,8 +203,7 @@ func writeAll(d *targets, e env, b *bundle) error {
 	priv := ed25519.NewKeyFromSeed(seed)
 	pub := append([]byte(nil), priv[seedSize:]...)
 	clear(priv)
-	mac := bindingMAC(b.secret, b.ServerID, pub)
-	b.wipe() // R52: the secret is not kept after the MAC is computed
+	mac := b.BindingMAC(pub) // R52: also wipes the secret
 
 	endpoints, err := json.Marshal(struct {
 		Enroll     string `json:"enroll_endpoint"`

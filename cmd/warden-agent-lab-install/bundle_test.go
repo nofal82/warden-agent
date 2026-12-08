@@ -8,9 +8,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -167,9 +165,8 @@ func TestDecodeBundleValid(t *testing.T) {
 	if !bytes.Equal(b.AgentCA, fx.agentCA) || !bytes.Equal(b.ControlPlaneCA, fx.cpCA) {
 		t.Errorf("CA PEM is not the canonical re-encoding")
 	}
-	if !bytes.Equal(b.secret, fx.secret) {
-		t.Errorf("secret not decoded")
-	}
+	// The secret's decoding is tested where the decoder lives
+	// (internal/identity TestBindingMACWipes).
 }
 
 // TestDecodeBundleRefusesFields mutates one member of a valid bundle.
@@ -263,45 +260,5 @@ func TestDecodeBundleRefusesRawBytes(t *testing.T) {
 			}
 			assertNoSecretInError(t, fx, err)
 		})
-	}
-}
-
-// TestBindingMACKnownAnswer pins R52's MAC input layout with fixed inputs,
-// and cross-checks it against an independent crypto/hmac computation.
-func TestBindingMACKnownAnswer(t *testing.T) {
-	t.Parallel()
-	secret := make([]byte, 32)
-	for i := range secret {
-		secret[i] = byte(i)
-	}
-	const serverID = "123e4567-e89b-42d3-a456-426614174000"
-	pub := bytes.Repeat([]byte{0xa5}, 32)
-	const want = "80b9616765e754e80cf81d672d03728c797c04bebbe049e7e31ffc3716ac009b"
-
-	got := bindingMAC(secret, serverID, pub)
-	if hex.EncodeToString(got[:]) != want {
-		t.Errorf("bindingMAC = %x, want %s", got, want)
-	}
-	m := hmac.New(sha256.New, secret)
-	m.Write([]byte("warden/v1/executor-key-binding\x00" + serverID))
-	m.Write(pub)
-	if !hmac.Equal(got[:], m.Sum(nil)) {
-		t.Errorf("bindingMAC differs from HMAC-SHA-256 over the R52 layout")
-	}
-}
-
-// TestBundleWipe: R52 says the installer does not keep the secret after
-// the MAC is computed.
-func TestBundleWipe(t *testing.T) {
-	t.Parallel()
-	fx := newFixture(t, false)
-	b, err := decodeBundle(fx.encode(t), testNow)
-	if err != nil {
-		t.Fatalf("decodeBundle: %v", err)
-	}
-	secret := b.secret
-	b.wipe()
-	if len(secret) != 32 || !bytes.Equal(secret, make([]byte, 32)) {
-		t.Errorf("secret backing array not zeroed after wipe: %x", secret)
 	}
 }
