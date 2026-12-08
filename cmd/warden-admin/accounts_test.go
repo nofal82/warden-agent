@@ -250,3 +250,47 @@ func FuzzCheckAccounts(f *testing.F) {
 		}
 	})
 }
+
+// Cases from the 1a-ii security review (#108): lines glibc reads
+// differently, the agent gid shared by another group, the passwd
+// password field, a duplicate shadow entry.
+func TestCheckAccountsReviewCases(t *testing.T) {
+	t.Parallel()
+	for name, mut := range map[string]func(*acctFiles){
+		"passwd leading space": func(a *acctFiles) {
+			a.passwd = append([]string{" warden-agent:x:0:0::/:/bin/sh"}, a.passwd...)
+		},
+		"passwd leading tab": func(a *acctFiles) {
+			a.passwd = append([]string{"\twarden-agent:x:0:0::/:/bin/sh"}, a.passwd...)
+		},
+		"group leading space": func(a *acctFiles) {
+			a.group = append([]string{" warden-agent:x:0:"}, a.group...)
+		},
+		"shadow leading space": func(a *acctFiles) {
+			a.shadow = append([]string{" warden-agent:$6$FAKE-SALT$FAKE-HASH-123:19000::::::"}, a.shadow...)
+		},
+		"control byte in a name": func(a *acctFiles) { a.group = replace(a.group, "", "ba\x01d:x:500:") },
+		"comment line":           func(a *acctFiles) { a.group = replace(a.group, "", "#warden-agent:x:0:") },
+		"agent gid shared by docker": func(a *acctFiles) {
+			a.group = replace(a.group, "", "docker:x:998:")
+		},
+		"passwd password empty": func(a *acctFiles) {
+			a.passwd = replace(a.passwd, "warden-agent:", "warden-agent::998:998:Warden agent:/nonexistent:/usr/sbin/nologin")
+		},
+		"passwd password hash": func(a *acctFiles) {
+			a.passwd = replace(a.passwd, "warden-agent:", "warden-agent:$6$FAKE-SALT$FAKE-HASH-123:998:998::/nonexistent:/usr/sbin/nologin")
+		},
+		"duplicate shadow entry": func(a *acctFiles) {
+			a.shadow = replace(a.shadow, "", "warden-agent:$6$FAKE-SALT$FAKE-HASH-123:19000::::::")
+		},
+	} {
+		a := validAcct()
+		mut(&a)
+		if _, err := checkAccounts(a.files(), notWritable); !errors.Is(err, errAccounts) {
+			t.Errorf("%s: err = %v, want errAccounts", name, err)
+		}
+	}
+	if _, err := checkAccounts(validAcct().files(), notWritable); err != nil {
+		t.Errorf("control refused: %v", err)
+	}
+}

@@ -34,8 +34,8 @@ type accounts struct {
 type homeWritableFunc func(home string, uid uint32, gids []uint32) (bool, error)
 
 type passwdEntry struct {
-	name, home, shell string
-	uid, gid          uint32
+	name, passwd, home, shell string
+	uid, gid                  uint32
 }
 
 type groupEntry struct {
@@ -83,6 +83,11 @@ func checkUser(u passwdEntry, shadow []byte, homeWritable homeWritableFunc, gids
 	if u.shell != "/usr/sbin/nologin" && u.shell != "/bin/false" {
 		return fmt.Errorf("%w: %s has a login shell (R1)", errAccounts, agentUser)
 	}
+	// pam_unix uses the passwd field itself whenever it is not "x", so
+	// the shadow check below only means something with "x" here.
+	if u.passwd != "x" {
+		return fmt.Errorf("%w: %s's /etc/passwd password field is not \"x\" (R1)", errAccounts, agentUser)
+	}
 	pw, ok, err := shadowPassword(shadow, u.name)
 	if err != nil {
 		return err
@@ -124,7 +129,9 @@ func checkMemberships(groups []groupEntry, ipc groupEntry) error {
 }
 
 // checkUnique: no other user has the agent uid or warden-ipc as its
-// primary group, and no other group has the warden-ipc gid (R2, R3).
+// primary group, and no other group has the agent's or the warden-ipc
+// gid (R1, R2, R3; §6: a duplicate id refuses). A group sharing the
+// agent's gid (groupadd -o) would be an extra group by number.
 func checkUnique(users []passwdEntry, groups []groupEntry, agent passwdEntry, ipc groupEntry) error {
 	for _, u := range users {
 		if u.name != agentUser && u.uid == agent.uid {
@@ -137,6 +144,9 @@ func checkUnique(users []passwdEntry, groups []groupEntry, agent passwdEntry, ip
 	for _, g := range groups {
 		if g.name != ipcGroup && g.gid == ipc.gid {
 			return fmt.Errorf("%w: another /etc/group entry has the %s gid (R3)", errAccounts, ipcGroup)
+		}
+		if g.name != agentUser && g.gid == agent.gid {
+			return fmt.Errorf("%w: another /etc/group entry has the %s gid (R1, R3)", errAccounts, agentUser)
 		}
 	}
 	return nil
@@ -157,7 +167,7 @@ func parsePasswd(data []byte) ([]passwdEntry, error) {
 		if !ok1 || !ok2 {
 			return nil, fmt.Errorf("%w: /etc/passwd line %d has an invalid id", errAccounts, i+1)
 		}
-		out = append(out, passwdEntry{name: f[0], uid: uid, gid: gid, home: f[5], shell: f[6]})
+		out = append(out, passwdEntry{name: f[0], passwd: f[1], uid: uid, gid: gid, home: f[5], shell: f[6]})
 	}
 	return out, nil
 }
@@ -183,22 +193,28 @@ func parseGroup(data []byte) ([]groupEntry, error) {
 	return out, nil
 }
 
-// shadowPassword returns the password field of name's /etc/shadow entry.
+// shadowPassword returns the password field of name's /etc/shadow
+// entry. A second entry for name refuses: which one PAM reads would
+// depend on the order (fail closed).
 func shadowPassword(data []byte, name string) (string, bool, error) {
+	pw, n := "", 0
 	for i, line := range nonEmptyLines(data) {
 		f := strings.Split(line, ":")
 		if len(f) != 9 || badName(f[0]) {
 			return "", false, fmt.Errorf("%w: /etc/shadow line %d does not parse", errAccounts, i+1)
 		}
 		if f[0] == name {
-			return f[1], true, nil
+			pw, n = f[1], n+1
 		}
 	}
-	return "", false, nil
+	if n > 1 {
+		return "", false, fmt.Errorf("%w: /etc/shadow has %d entries for %s", errAccounts, n, name)
+	}
+	return pw, n == 1, nil
 }
 
-// nonEmptyLines splits a file into its non-empty lines; comments are not part of
-// the format, so a "#" line fails to parse like any other bad line.
+// nonEmptyLines splits a file into its non-empty lines. A "#" comment
+// line refuses through badName, like any other bad line.
 func nonEmptyLines(data []byte) []string {
 	var out []string
 	for _, l := range strings.Split(string(data), "\n") {
@@ -209,8 +225,19 @@ func nonEmptyLines(data []byte) []string {
 	return out
 }
 
+// badName refuses a name glibc would read differently: NIS "+"/"-"
+// entries, "#" comments, and any whitespace or control byte (glibc skips
+// leading whitespace, so " warden-agent" is warden-agent to NSS).
 func badName(n string) bool {
-	return n == "" || n[0] == '+' || n[0] == '-'
+	if n == "" || n[0] == '+' || n[0] == '-' || n[0] == '#' {
+		return true
+	}
+	for i := 0; i < len(n); i++ {
+		if n[i] <= ' ' || n[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // parseID: a decimal id in 0 … 2^32 − 2; R1 and R2 exclude 0 for the

@@ -163,8 +163,11 @@ func checkAgentState(e env, a accounts) error {
 		return fmt.Errorf("%w: the outbox filesystem is %d bytes, want 1 to %d (R29)", errOutbox, fs.totalBytes, outboxBudget)
 	}
 	var st unix.Stat_t
-	if err := unix.Fstatat(obFD, "queue", &st, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
+	switch err := unix.Fstatat(obFD, "queue", &st, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil:
 		return fmt.Errorf("%w: the outbox already holds a queue entry (R29)", errOutbox)
+	case !errors.Is(err, unix.ENOENT):
+		return fmt.Errorf("%w: the outbox queue entry cannot be checked: %w (R29)", errOutbox, err)
 	}
 	return nil
 }
@@ -198,25 +201,58 @@ func statOutboxFS(parentFD, fd int) (outboxFS, error) {
 	return outboxFS{totalBytes: total, separate: p.Dev != m.Dev}, nil
 }
 
-// homeWritable is the production homeWritableFunc (R1): a home that does
-// not exist is not writable; otherwise the owner, group or other write
-// bit that applies to uid and gids decides. It follows a symlink, as the
-// agent would.
+// homeWritable is the production homeWritableFunc (R1). It fails
+// closed where the agent could make or change its home:
+//   - an existing home (a symlink followed, as the agent would) decides
+//     by the write bit that applies to uid and gids, and any POSIX ACL
+//     counts as writable;
+//   - a dangling symlink counts as writable (its target could be made);
+//   - a home that does not exist is judged by its nearest existing
+//     ancestor, where the agent could create it.
 func homeWritable(home string, uid uint32, gids []uint32) (bool, error) {
-	var st unix.Stat_t
-	if err := unix.Stat(home, &st); err != nil {
-		if errors.Is(err, unix.ENOENT) {
+	for p := path.Clean(home); ; p = path.Dir(p) {
+		var st unix.Stat_t
+		err := unix.Stat(p, &st)
+		if err == nil {
+			acl, err := hasACL(p)
+			if err != nil || acl {
+				return true, err
+			}
+			return writableBy(st, uid, gids), nil
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return false, err
+		}
+		if unix.Lstat(p, &st) == nil {
+			return true, nil
+		}
+		if p == "/" {
 			return false, nil
 		}
-		return false, err
 	}
+}
+
+func writableBy(st unix.Stat_t, uid uint32, gids []uint32) bool {
 	switch {
 	case st.Uid == uid:
-		return st.Mode&0o200 != 0, nil
+		return st.Mode&0o200 != 0
 	case contains(gids, st.Gid):
-		return st.Mode&0o020 != 0, nil
+		return st.Mode&0o020 != 0
 	}
-	return st.Mode&0o002 != 0, nil
+	return st.Mode&0o002 != 0
+}
+
+// hasACL: an access ACL beyond the mode bits is present. A filesystem
+// without xattr support has none.
+func hasACL(p string) (bool, error) {
+	_, err := unix.Getxattr(p, "system.posix_acl_access", nil)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, unix.ENODATA), errors.Is(err, unix.ENOTSUP):
+		return false, nil
+	}
+	return false, fmt.Errorf("read ACL of the home: %w", err)
 }
 
 func contains(s []uint32, v uint32) bool {
