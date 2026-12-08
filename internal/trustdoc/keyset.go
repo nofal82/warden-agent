@@ -30,15 +30,17 @@ func (k SigningKey) validAt(t int64) bool { return k.NotBefore <= t && t <= k.No
 // Keyset is a keyset that passed VerifyKeyset. It is immutable. It holds
 // only what servers may use: the audit checkpoint keys are validated and
 // then dropped (R11a), so no method can return them. The CA entries are
-// validated but not kept, until a spec rule that uses them is implemented
-// (R14, R40a). The release keys are kept only for catalog verification
-// (R15) and have no accessor.
+// kept for the installer's check (agent-identity R10b item 1). The
+// release keys are kept for catalog and release verification (R15) and
+// for the installer's byte comparison (HasReleaseKey); no accessor
+// returns them.
 type Keyset struct {
 	sequence uint64
 	hash     [sha256.Size]byte
 	envelope []SigningKey
 	manifest []SigningKey
 	release  []releaseKey
+	cas      []CAEntry
 }
 
 // releaseKey is one release key of the keyset: its fingerprint (SHA-256 of
@@ -46,6 +48,7 @@ type Keyset struct {
 type releaseKey struct {
 	id  [sha256.Size]byte
 	pub *ecdsa.PublicKey
+	der []byte // the canonical DER the keyset carries
 }
 
 // Sequence is the keyset's sequence number. Whether it is acceptable is
@@ -122,7 +125,12 @@ func verifyKeyset(raw []byte, root ed25519.PublicKey) (*Keyset, string) {
 		if err != nil || !ok || ec.Curve != elliptic.P256() {
 			return nil, "release key is not a canonical P-256 key"
 		}
-		ks.release = append(ks.release, releaseKey{id: sha256.Sum256(der), pub: ec})
+		ks.release = append(ks.release, releaseKey{id: sha256.Sum256(der), pub: ec, der: bytes.Clone(der)})
+	}
+	for _, c := range body.GetControlplaneCas() {
+		e := CAEntry{NotBefore: c.GetNotBefore(), NotAfter: c.GetNotAfter()}
+		copy(e.Fingerprint[:], c.GetFingerprint()) // exactly 32 bytes, checkCAs
+		ks.cas = append(ks.cas, e)
 	}
 	return ks, ""
 }
