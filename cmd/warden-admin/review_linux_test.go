@@ -134,15 +134,15 @@ func FuzzReadInstallBundle(f *testing.F) {
 			target = names[which]
 		}
 		for _, n := range names {
-			if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		p := filepath.Join(dir, target)
-		if err := os.WriteFile(p, data, 0o644); err != nil {
+		if err := os.WriteFile(p, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if grow > uint32(len(data)) {
+		if int64(grow) > int64(len(data)) {
 			if err := os.Truncate(p, int64(grow)); err != nil {
 				t.Fatal(err)
 			}
