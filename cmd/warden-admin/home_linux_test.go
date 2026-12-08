@@ -22,7 +22,6 @@ func TestHomeWritable(t *testing.T) {
 	}
 	ro := mk("ro", 0o555)
 	rw := mk("rw", 0o700)
-	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
 	link := filepath.Join(d, "dangling")
 	if err := os.Symlink(filepath.Join(d, "nowhere"), link); err != nil {
 		t.Fatal(err)
