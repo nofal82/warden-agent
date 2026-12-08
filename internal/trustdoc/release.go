@@ -22,9 +22,9 @@ const CodeReleaseInvalid Code = "RELEASE_INVALID"
 
 // Limits of §4.7.
 const (
-	maxArtifacts    = 16
+	maxArtifacts     = 16
 	maxArtifactBytes = 64 << 20
-	releaseProduct  = "warden-agent"
+	releaseProduct   = "warden-agent"
 )
 
 // VerifiedRelease is a release document that passed VerifyRelease. Body
