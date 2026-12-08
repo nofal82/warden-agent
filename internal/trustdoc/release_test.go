@@ -9,6 +9,8 @@ package trustdoc
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
@@ -349,6 +351,42 @@ func FuzzVerifyRelease(f *testing.F) {
 					t.Fatal("accepted artifacts not strictly sorted by (component, arch)")
 				}
 			}
+		}
+	})
+}
+
+// FuzzParseRootKeyPEM (CLAUDE.md: a fuzz test for every touched
+// validator): never panics, and whatever it accepts is the canonical
+// encoding of an Ed25519 key whose fingerprint it returns.
+func FuzzParseRootKeyPEM(f *testing.F) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		f.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		f.Fatal(err)
+	}
+	valid := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	f.Add(valid)
+	f.Add(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Headers: map[string]string{"X": "y"}, Bytes: der}))
+	f.Add(bytes.TrimSuffix(valid, []byte("\n")))
+	f.Add(append(bytes.Clone(valid), valid...))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		key, fp, err := ParseRootKeyPEM(b)
+		if err != nil {
+			if key != nil {
+				t.Fatal("key returned with an error")
+			}
+			return
+		}
+		d, err := x509.MarshalPKIXPublicKey(key)
+		if err != nil || !bytes.Equal(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: d}), b) {
+			t.Fatal("accepted a non-canonical root key file")
+		}
+		if fp != sha256.Sum256(d) {
+			t.Fatal("fingerprint is not SHA-256 of the DER")
 		}
 	})
 }

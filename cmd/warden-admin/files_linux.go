@@ -37,7 +37,9 @@ const (
 	// Directories on an input's path: owned by root, not group- or
 	// other-writable, so nobody else can swap an entry (R21a).
 	noGroupOtherWrite = 0o022
-	maxBinaryBytes    = 64 << 20 // signing-and-updates §4.7
+	// No setuid, setgid or sticky bit on an input file.
+	specialBits    = 0o7000
+	maxBinaryBytes = 64 << 20 // signing-and-updates §4.7
 	// No spec cap for these two (#108): 4 KiB bounds the read; the exact
 	// content check is R21 step 1 (canonical PEM) and step 4 (byte-equal
 	// to the keyset's 91-byte DER).
@@ -72,8 +74,20 @@ func openPath(e env, abs string) (int, error) {
 
 // readFileAt reads name in dfd once (R21a): O_NOFOLLOW, a regular file
 // with one link, owned by owner, none of the forbidden mode bits, at most
-// limit bytes.
-func readFileAt(dfd int, name, display string, owner int, forbidden uint32, limit int64) ([]byte, error) {
+// limit bytes. The type is checked before the open too, so a device node
+// or FIFO an attacker cannot place anyway is never opened; the checks
+// after the open are on the descriptor that is read.
+func readFileAt(dfd int, name, display string, owner int, forbidden uint32, limit int64, modes ...uint32) ([]byte, error) {
+	var pre unix.Stat_t
+	if err := unix.Fstatat(dfd, name, &pre, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, openErr(display, err)
+	}
+	if pre.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, fmt.Errorf("%w: %s is not a regular file", errUnsafe, display)
+	}
+	if err := exactMode(pre, display, modes); err != nil {
+		return nil, err
+	}
 	fd, err := unix.Openat(dfd, name, readFlags, 0)
 	if err != nil {
 		return nil, openErr(display, err)
@@ -83,6 +97,17 @@ func readFileAt(dfd int, name, display string, owner int, forbidden uint32, limi
 	if err := checkFD(fd, display, unix.S_IFREG, owner, forbidden); err != nil {
 		return nil, err
 	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, fmt.Errorf("warden-admin: stat %s: %w", display, err)
+	}
+	if err := exactMode(st, display, modes); err != nil {
+		return nil, err
+	}
+	if st.Size > limit {
+		return nil, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
+	}
+	// LimitReader stays as the backstop for a file that grows after fstat.
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		clear(data)
@@ -104,8 +129,23 @@ func readEnrollmentBundle(e env, abs string) ([]byte, error) {
 		return nil, err
 	}
 	defer closeFD(dfd)
-	// 0600 or 0400: only the owner's read and write bits may be set.
-	return readFileAt(dfd, path.Base(abs), abs, e.rootUID, 0o177, maxEnrollBundleBytes)
+	// Exactly 0600 or 0400 (§4.6).
+	return readFileAt(dfd, path.Base(abs), abs, e.rootUID, specialBits|0o177, maxEnrollBundleBytes, 0o600, 0o400)
+}
+
+// exactMode: with modes given, the permission bits must be one of them,
+// checked before the open (a clear refusal) and on the open descriptor.
+func exactMode(st unix.Stat_t, display string, modes []uint32) error {
+	if len(modes) == 0 {
+		return nil
+	}
+	m := st.Mode & 0o7777
+	for _, want := range modes {
+		if m == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s has mode %04o, want one of %04o", errUnsafe, display, m, modes)
 }
 
 // checkTrust is §5.1 phase A step 3: the install bundle, read once
@@ -146,15 +186,17 @@ func readInstallBundle(e env, abs string) (bundleFiles, error) {
 	for _, n := range names {
 		display := abs + "/" + n
 		if l, ok := limits[n]; ok {
-			if *l.dst, err = readFileAt(dfd, n, display, e.rootUID, noGroupOtherWrite, l.limit); err != nil {
+			if *l.dst, err = readFileAt(dfd, n, display, e.rootUID, specialBits|noGroupOtherWrite, l.limit); err != nil {
 				return bundleFiles{}, err
 			}
 			continue
 		}
 		if !isBinaryName(n, e.arch) {
-			return bundleFiles{}, fmt.Errorf("%w: %s is not an install-bundle file", errUnsafe, display)
+			// %q: the name comes from the unverified bundle and could carry
+			// terminal control sequences.
+			return bundleFiles{}, fmt.Errorf("%w: %q is not an install-bundle file", errUnsafe, display)
 		}
-		if f.Binaries[n], err = readFileAt(dfd, n, display, e.rootUID, noGroupOtherWrite, maxBinaryBytes); err != nil {
+		if f.Binaries[n], err = readFileAt(dfd, n, display, e.rootUID, specialBits|noGroupOtherWrite, maxBinaryBytes); err != nil {
 			return bundleFiles{}, err
 		}
 	}

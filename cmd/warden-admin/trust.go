@@ -3,11 +3,13 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"time"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
+	"github.com/nofal82/warden-agent/internal/identity"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 
@@ -102,15 +104,21 @@ func verifyTrust(f bundleFiles, a installArgs, controlPlaneCA []byte, arch strin
 	return &verifiedTrust{Keyset: ks, Catalog: cat, Release: rel}, nil
 }
 
+// caCarried is agent-identity R10b item 1, with the agent's own rule
+// (identity.TrustedControlPlaneCAs), so the installer and the agent
+// cannot disagree on validity. The entry type is converted because
+// trustdoc, which the executor links, must not import identity.
 func caCarried(ks *trustdoc.Keyset, der []byte, now time.Time) bool {
-	h := sha256.Sum256(der)
-	t := now.Unix()
-	for _, e := range ks.ControlPlaneCAs() {
-		if subtle.ConstantTimeCompare(e.Fingerprint[:], h[:]) == 1 && e.NotBefore <= t && t <= e.NotAfter {
-			return true
-		}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return false
 	}
-	return false
+	var entries []identity.CAEntry
+	for _, e := range ks.ControlPlaneCAs() {
+		entries = append(entries, identity.CAEntry{Fingerprint: e.Fingerprint, NotBefore: e.NotBefore, NotAfter: e.NotAfter})
+	}
+	trusted, err := identity.TrustedControlPlaneCAs([]*x509.Certificate{cert}, entries, now)
+	return err == nil && len(trusted) == 1
 }
 
 // components maps the §4.1 install-bundle name prefix to its artifact
