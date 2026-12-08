@@ -1,12 +1,13 @@
 package main
 
-// Failure and attack tests for the trust chain of install phase A (issue
-// #108 part 1a-i; agent-packaging R20, R21, R21a, §4.6, AC12, AC13,
-// AC13a, AC19, AC24; agent-identity R10a, R10b). Every run asserts that
-// the temporary root's whole tree (paths, types, modes, owners, link
-// counts, sizes, mtimes, contents) is unchanged afterwards. These are the
-// trust and input cases of 85d268d (written before the implementation)
-// run through checkTrust; part 1a-ii runs them through install again.
+// Failure and attack tests for install phase A (issue #108 part 1a;
+// agent-packaging R18–R21a, R29, R30, §4.6, §5.1 phase A, AC1, AC2a,
+// AC12, AC13, AC13a, AC19, AC24; agent-identity R10a, R10b). Every run
+// asserts that the temporary root's whole tree (paths, types, modes,
+// owners, link counts, sizes, mtimes, contents) is unchanged afterwards,
+// for refusals and for the all-valid run alike, because this build has no
+// phase B. Written before the implementation: every test fails against the
+// stubs of 5e8fda6.
 
 import (
 	"bytes"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
@@ -29,14 +31,14 @@ type variant struct {
 }
 
 // runVariants runs the unmodified world first, which must pass every
-// trust check (nil), so each refusal below is the variant's own.
+// phase A check (errPhaseB), so each refusal below is the variant's own.
 func runVariants(t *testing.T, vs []variant, want ...error) {
 	t.Helper()
 	t.Run("control", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t).build()
-		if err := w.runTrust(t); err != nil {
-			t.Fatalf("control: trust chain (unmodified) = %v, want nil", err)
+		if err := w.run(t); !errors.Is(err, errPhaseB) {
+			t.Fatalf("control: install(unmodified) = %v, want errPhaseB", err)
 		}
 	})
 	for _, v := range vs {
@@ -50,23 +52,24 @@ func runVariants(t *testing.T, vs []variant, want ...error) {
 			if v.after != nil {
 				v.after(w)
 			}
-			err := w.runTrust(t)
+			err := w.run(t)
 			for _, e := range want {
 				if errors.Is(err, e) {
 					return
 				}
 			}
-			t.Fatalf("trust chain = %v, want one of %v", err, want)
+			t.Fatalf("install = %v, want one of %v", err, want)
 		})
 	}
 }
 
 func flipFirst(b []byte) []byte { b[0] ^= 0x01; return b }
 
-// Case 23, trust part (all-valid run): the trust chain passes with each
-// minimum equal to its document's sequence (equal passes) and writes
-// nothing; the building blocks return exactly the bundle's bytes.
-func TestTrustAllValidWritesNothing(t *testing.T) {
+// Case 23 (all-valid run): every phase A check passes with each minimum
+// equal to its document's sequence (equal passes), the R30 prerequisites
+// alone are not R19 markers, and install still writes nothing and returns
+// errPhaseB. Also pins the phase A building blocks on the same inputs.
+func TestInstallAllValidWritesNothing(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t).build()
 	e := w.env()
@@ -82,8 +85,8 @@ func TestTrustAllValidWritesNothing(t *testing.T) {
 		t.Fatalf("fixture catalog refused by trustdoc: %v", err)
 	}
 
-	if err := w.runTrust(t); err != nil {
-		t.Fatalf("trust chain (all valid) = %v, want nil", err)
+	if err := w.run(t); !errors.Is(err, errPhaseB) {
+		t.Fatalf("install(all valid) = %v, want errPhaseB", err)
 	}
 
 	a, err := parseInstallArgs(w.args())
@@ -122,11 +125,17 @@ func TestTrustAllValidWritesNothing(t *testing.T) {
 	if vt.Keyset.Sequence() != keysetSeq || vt.Catalog.Sequence() != catalogSeq || vt.Release.Sequence() != releaseSeq {
 		t.Error("verifyTrust returned other documents than the bundle's")
 	}
+	if err := checkNoPreviousInstall(e); err != nil {
+		t.Errorf("R30 prerequisites alone count as a previous installation: %v", err)
+	}
+	if err := checkAgentState(e, w.acct(0)); err != nil {
+		t.Errorf("checkAgentState(valid) = %v", err)
+	}
 }
 
 // Cases 24–30: R21 steps 1–6 (AC13, AC19, AC24; agent-identity R10a,
 // R10b). One row per step; each variant breaks exactly one input.
-func TestTrustRefusesBadTrust(t *testing.T) {
+func TestInstallRefusesBadTrust(t *testing.T) {
 	t.Parallel()
 	t.Run("step 1 root key", func(t *testing.T) {
 		runVariants(t, []variant{
@@ -204,7 +213,7 @@ func TestTrustRefusesBadTrust(t *testing.T) {
 }
 
 // Cases 31–35: §4.6 and R21a input file rules (AC13a).
-func TestTrustRefusesUnsafeInputs(t *testing.T) {
+func TestInstallRefusesUnsafeInputs(t *testing.T) {
 	t.Parallel()
 	mv := func(w *world, from, to string) {
 		if err := os.Rename(w.path(from), w.path(to)); err != nil {
@@ -296,4 +305,180 @@ func TestTrustRefusesUnsafeInputs(t *testing.T) {
 			{name: "temp file beside keyset", after: func(w *world) { w.write(bin(fileKeyset+".tmp"), w.files[fileKeyset], 0o644) }},
 		}, errUnsafe)
 	})
+}
+
+// Case 36: R19, AC12. Each marker on its own makes install refuse. The
+// queue marker is also an R29 failure, which §5.1 checks first.
+func TestInstallRefusesPreviousInstall(t *testing.T) {
+	t.Parallel()
+	markers := []struct {
+		rel string
+		dir bool
+	}{
+		{"etc/warden-executor", true},
+		{"var/lib/warden-executor", true},
+		{"etc/warden-agent", true},
+		{"var/lib/warden-agent/identity", true},
+		{"var/lib/warden-agent/outbox/queue", true},
+		{"usr/local/libexec/warden/warden-agent", false},
+		{"usr/local/libexec/warden/warden-executor", false},
+		{"usr/local/sbin/warden-admin", false},
+		{"etc/systemd/system/warden-agent.service", false},
+		{"etc/systemd/system/warden-executor.service", false},
+		{`etc/systemd/system/var-lib-warden\x2dagent-outbox.mount`, false},
+	}
+	for _, m := range markers {
+		t.Run(m.rel, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t).build()
+			if m.dir {
+				w.mkdir(m.rel, 0o700)
+			} else {
+				w.mkdir(filepath.Dir(m.rel), 0o755)
+				w.write(m.rel, []byte("x"), 0o644)
+			}
+			if err := checkNoPreviousInstall(w.env()); !errors.Is(err, errPrevious) {
+				t.Errorf("checkNoPreviousInstall = %v, want errPrevious", err)
+			}
+			want := errPrevious
+			if strings.HasSuffix(m.rel, "/queue") {
+				want = errOutbox
+			}
+			if err := w.run(t); !errors.Is(err, want) {
+				t.Errorf("install = %v, want %v", err, want)
+			}
+		})
+	}
+	t.Run("dangling symlink marker", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		if err := os.Symlink("nowhere", w.path("etc/warden-agent")); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.run(t); !errors.Is(err, errPrevious) {
+			t.Errorf("install = %v, want errPrevious", err)
+		}
+	})
+}
+
+// Cases 37–38: R29 and R30 (AC19).
+func TestInstallRefusesOutboxAndStateDir(t *testing.T) {
+	t.Parallel()
+	t.Run("outbox filesystem", func(t *testing.T) {
+		runVariants(t, []variant{
+			{name: "not a separate filesystem", setup: func(w *world) { w.outbox.separate = false }},
+			{name: "96 MiB + 1", setup: func(w *world) { w.outbox.totalBytes = outboxLimit + 1 }},
+			{name: "200 MiB", setup: func(w *world) { w.outbox.totalBytes = 200 << 20 }},
+			{name: "queue entry present (file)", after: func(w *world) {
+				w.write("var/lib/warden-agent/outbox/queue", []byte("x"), 0o600)
+			}},
+		}, errOutbox)
+	})
+	t.Run("/var/lib/warden-agent owner or mode", func(t *testing.T) {
+		runVariants(t, []variant{
+			{name: "mode 0755", after: func(w *world) {
+				// #nosec G302 -- the wrong mode is the attack under test
+				if err := os.Chmod(w.path("var/lib/warden-agent"), 0o755); err != nil {
+					w.t.Fatal(err)
+				}
+			}},
+			{name: "mode 0770", after: func(w *world) {
+				// #nosec G302 -- the wrong mode is the attack under test
+				if err := os.Chmod(w.path("var/lib/warden-agent"), 0o770); err != nil {
+					w.t.Fatal(err)
+				}
+			}},
+			{name: "owned by another uid than warden-agent", setup: func(w *world) {
+				w.agentUID++ // the directory stays owned by the test uid
+				w.setAccounts()
+			}},
+			{name: "is a symlink", after: func(w *world) {
+				if err := os.Rename(w.path("var/lib/warden-agent"), w.path("var/lib/wa-real")); err != nil {
+					w.t.Fatal(err)
+				}
+				if err := os.Symlink("wa-real", w.path("var/lib/warden-agent")); err != nil {
+					w.t.Fatal(err)
+				}
+			}},
+		}, errOutbox, errUnsafe)
+	})
+	t.Run("checkAgentState with another agent uid", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		if err := checkAgentState(w.env(), w.acct(0)); err != nil {
+			t.Fatalf("control: checkAgentState(valid) = %v", err)
+		}
+		err := checkAgentState(w.env(), w.acct(1))
+		if !errors.Is(err, errOutbox) {
+			t.Errorf("checkAgentState = %v, want errOutbox", err)
+		}
+	})
+}
+
+// Case 39 (R18, AC2a): a non-zero uid refuses before any input is read.
+// The arguments point at files that do not exist and every env hook fails
+// the test if called, so a refusal that reads first is a different one.
+func TestRunMainRefusesNonRootFirst(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := validFlags()
+	f[argEnroll], f[argBundle] = "/nonexistent/warden-enroll.json", "/nonexistent/install-bundle"
+	args := append([]string{"install"}, argv(f)...)
+	e := env{
+		root:    root,
+		rootUID: os.Getuid(),
+		now:     func() time.Time { t.Error("now called before the uid check"); return testNow },
+		arch:    testArch,
+		outboxFS: func(int, int) (outboxFS, error) {
+			t.Error("outboxFS called before the uid check")
+			return outboxFS{}, nil
+		},
+		homeWritable: func(string, uint32, []uint32) (bool, error) { t.Error("homeWritable called"); return false, nil },
+	}
+	before := snapshot(t, root)
+	var out, errOut bytes.Buffer
+	code := runMain(1000, e, args, &out, &errOut)
+	assertUnchanged(t, before, snapshot(t, root))
+	if code == 0 {
+		t.Fatal("runMain(uid 1000) exited 0")
+	}
+	msg := errOut.String()
+	if msg == "" {
+		t.Fatal("runMain(uid 1000) refused without naming the failed check")
+	}
+	for _, other := range []error{errArgs, errUnsafe, errRootKey, errKeyset, errAccounts, errOutbox, errPrevious, errPhaseB} {
+		if strings.Contains(msg, other.Error()) {
+			t.Errorf("uid refusal reported as %q", other)
+		}
+	}
+	// Contrast: as uid 0 the same arguments get past the uid check and
+	// fail on the missing input, with a different message.
+	var errOut0 bytes.Buffer
+	e.now = func() time.Time { return testNow }
+	e.outboxFS = func(int, int) (outboxFS, error) { return outboxFS{}, nil }
+	e.homeWritable = notWritable
+	if runMain(0, e, args, &out, &errOut0) == 0 || errOut0.String() == msg {
+		t.Error("uid 0 and uid 1000 give the same result: the refusal is not the uid check")
+	}
+}
+
+// Case 40 (§5.1 order): trust (step 3) is checked and reported before
+// accounts (step 4), the outbox (step 5) and markers (step 6).
+func TestInstallReportsTrustBeforeLaterSteps(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.flags[argFP] = strings.Repeat("f", 64)                                        // step 3 fails
+	w.passwd[2] = strings.Replace(w.passwd[2], "/usr/sbin/nologin", "/bin/bash", 1) // step 4 fails
+	w.outbox.separate = false                                                       // step 5 fails
+	w.build()
+	w.mkdir("etc/warden-executor", 0o700) // step 6 fails
+	err := w.run(t)
+	if !errors.Is(err, errRootKey) {
+		t.Fatalf("install = %v, want errRootKey (trust first)", err)
+	}
+	for _, later := range []error{errAccounts, errOutbox, errPrevious} {
+		if errors.Is(err, later) {
+			t.Errorf("trust refusal also reports %v", later)
+		}
+	}
 }

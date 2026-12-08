@@ -2,8 +2,9 @@ package main
 
 // Cases from the 1a-i spec-checker and security-reviewer runs (#108):
 // input modes, special bits, a writable ancestor, a missing trust file,
-// non-regular and hostile entry names, the R18 uid refusal, and a fuzz
-// target for install-bundle reading and its size caps (AC13a).
+// non-regular and hostile entry names, and a fuzz target for
+// install-bundle reading and its size caps (AC13a). Since 1a-ii they run
+// through install (the R18 uid refusal: TestRunMainRefusesNonRootFirst).
 
 import (
 	"bytes"
@@ -74,7 +75,7 @@ func TestTrustRefusesReviewCases(t *testing.T) {
 }
 
 // Modes 0000 and 0200 are checked on readEnrollmentBundle directly: the
-// tree snapshot of runTrust cannot read such a file as a non-root user.
+// tree snapshot of install runs cannot read such a file as a non-root user.
 func TestEnrollmentBundleUnreadableModes(t *testing.T) {
 	t.Parallel()
 	for _, m := range []os.FileMode{0, 0o200} {
@@ -92,26 +93,12 @@ func TestTrustQuotesHostileEntryName(t *testing.T) {
 	w := newWorld(t).build()
 	evil := "x\x1b[2J\x1b]0;owned\x07\nOK installed"
 	w.write(filepath.Join(bundleRel, evil), []byte("x"), 0o644)
-	err := w.runTrust(t)
+	err := w.run(t)
 	if !errors.Is(err, errUnsafe) {
 		t.Fatalf("trust chain = %v, want errUnsafe", err)
 	}
 	if strings.ContainsAny(err.Error(), "\x1b\x07\n") {
 		t.Errorf("error carries raw control characters: %q", err.Error())
-	}
-}
-
-// R18, AC2a: a non-root uid refuses before any input is read.
-func TestRunMainRefusesNonRoot(t *testing.T) {
-	t.Parallel()
-	args := []string{"install", "--enrollment-bundle", "/nonexistent/enroll.json"}
-	var stderr bytes.Buffer
-	if code := runMain(1000, args, &stderr); code != 1 || !strings.Contains(stderr.String(), "must run as root") {
-		t.Fatalf("runMain(uid 1000) = %d, %q; want 1 and the root refusal", code, stderr.String())
-	}
-	stderr.Reset()
-	if code := runMain(0, args, &stderr); code != 2 || strings.Contains(stderr.String(), "must run as root") {
-		t.Fatalf("runMain(uid 0) = %d, %q; want 2 (not built yet), not the uid refusal", code, stderr.String())
 	}
 }
 

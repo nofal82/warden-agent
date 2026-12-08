@@ -180,7 +180,8 @@ type world struct {
 	agentUID, agentGID, ipcGID int
 	passwd, group, shadow      []string
 
-	flags map[string]string
+	flags  map[string]string
+	outbox outboxFS
 
 	// files are the bundle files as written, after build.
 	files map[string][]byte
@@ -256,6 +257,7 @@ func newWorld(t *testing.T) *world {
 		argFP:    hex.EncodeToString(sum(spki(t, w.rootKey.Public()))),
 		argMinKS: strconv.Itoa(keysetSeq), argMinCat: strconv.Itoa(catalogSeq), argMinRel: strconv.Itoa(releaseSeq),
 	}
+	w.outbox = outboxFS{totalBytes: outboxLimit, separate: true}
 	return w
 }
 
@@ -374,10 +376,21 @@ func (w *world) env() env {
 		rootUID: os.Getuid(),
 		now:     func() time.Time { return testNow },
 		arch:    testArch,
+		outboxFS: func(int, int) (outboxFS, error) {
+			return w.outbox, nil
+		},
+		homeWritable: notWritable,
 	}
 }
 
 func (w *world) args() []string { return argv(w.flags) }
+
+// acct is the accounts value checkAccounts finds for the world, with the
+// agent uid moved by uidDelta.
+func (w *world) acct(uidDelta int) accounts {
+	// #nosec G115 -- ids come from os.Getuid/Getgid and small constants
+	return accounts{AgentUID: uint32(w.agentUID + uidDelta), AgentGID: uint32(w.agentGID), IPCGID: uint32(w.ipcGID)}
+}
 
 // tamperSignedDoc decodes a SignedDocument, lets mut change it and
 // re-encodes it, so a test flips exactly the byte it means to.
@@ -467,22 +480,18 @@ func assertUnchanged(t *testing.T, before, after map[string]node) {
 // run calls install with the world's env and arguments, asserts that the
 // tree is unchanged (write-before-verify) and that the output never holds
 // the token or the binding secret, and returns install's error.
-// runTrust is part 1a-i's harness: the §4.6 arguments, the enrollment
-// bundle read once, and checkTrust with the CA the enrollment bundle
-// carries (the bundle decoder arrives in 1a-ii, which replaces this with
-// install). The whole tree must be unchanged afterwards.
-func (w *world) runTrust(t *testing.T) error {
+func (w *world) run(t *testing.T) error {
+	t.Helper()
+	return w.runWith(t, w.env(), w.args())
+}
+
+func (w *world) runWith(t *testing.T, e env, args []string) error {
 	t.Helper()
 	before := snapshot(t, w.root)
-	e := w.env()
-	a, err := parseInstallArgs(w.args())
-	if err == nil {
-		_, err = readEnrollmentBundle(e, a.EnrollmentBundle)
-	}
-	if err == nil {
-		_, err = checkTrust(e, a, w.enrollCA)
-	}
+	var out bytes.Buffer
+	err := install(e, args, &out)
 	assertUnchanged(t, before, snapshot(t, w.root))
+	w.assertNoSecret(t, out.String())
 	if err != nil {
 		w.assertNoSecret(t, err.Error())
 	}
