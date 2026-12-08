@@ -41,17 +41,17 @@ var argNames = []string{
 // exactly once, as "--name value" or "--name=value", nothing else.
 func parseInstallArgs(args []string) (installArgs, error) {
 	vals := map[string]string{}
-	for i := 0; i < len(args); i++ {
-		name, val, inline := strings.Cut(args[i], "=")
+	for rest := args; len(rest) > 0; {
+		name, val, inline := strings.Cut(rest[0], "=")
 		if !known(name) {
-			return installArgs{}, fmt.Errorf("%w: unknown argument (argument %d)", errArgs, i+1)
+			return installArgs{}, fmt.Errorf("%w: unknown argument (argument %d)", errArgs, len(args)-len(rest)+1)
 		}
+		rest = rest[1:]
 		if !inline {
-			if i+1 == len(args) {
+			if len(rest) == 0 {
 				return installArgs{}, fmt.Errorf("%w: %s has no value", errArgs, name)
 			}
-			i++
-			val = args[i]
+			val, rest = rest[0], rest[1:]
 		}
 		if _, dup := vals[name]; dup {
 			return installArgs{}, fmt.Errorf("%w: %s given twice", errArgs, name)
