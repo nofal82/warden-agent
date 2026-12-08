@@ -1,0 +1,233 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/nofal82/warden-agent/internal/trustdoc"
+)
+
+// errUnsafe: an input or a directory fails an owner, mode, type, link or
+// size check (§4.6, R21a).
+var errUnsafe = errors.New("warden-admin: unsafe file or directory")
+
+// env is everything install depends on outside its arguments. Production
+// uses root "/" and uid 0; tests use a temporary directory and their own
+// uid, which is why the owner is a parameter.
+type env struct {
+	root    string // filesystem root; every absolute path is under it
+	rootUID int    // required owner of inputs and their directories
+	now     func() time.Time
+	arch    string // runtime.GOARCH: amd64 or arm64
+}
+
+// maxEnrollBundleBytes is agent-identity §4.3's 64 KiB.
+const maxEnrollBundleBytes = 64 << 10
+
+const (
+	dirFlags  = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	readFlags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NOCTTY | unix.O_NONBLOCK
+	// Directories on an input's path: owned by root, not group- or
+	// other-writable, so nobody else can swap an entry (R21a).
+	noGroupOtherWrite = 0o022
+	maxBinaryBytes    = 64 << 20 // signing-and-updates §4.7
+	// No spec cap for these two (#108): 4 KiB bounds the read; the exact
+	// content check is R21 step 1 (canonical PEM) and step 4 (byte-equal
+	// to the keyset's 91-byte DER).
+	maxRootKeyBytes   = 4096
+	maxReleaseKeyFile = 4096
+)
+
+// openPath opens the directory abs below e.root one component at a time,
+// never following a symlink, each owned by e.rootUID and not group- or
+// other-writable.
+func openPath(e env, abs string) (int, error) {
+	fd, err := openDir(unix.AT_FDCWD, e.root, "/", e.rootUID, noGroupOtherWrite)
+	if err != nil {
+		return -1, err
+	}
+	rel := strings.TrimPrefix(abs, "/")
+	if rel == "" {
+		return fd, nil
+	}
+	display := ""
+	for _, part := range strings.Split(rel, "/") {
+		display += "/" + part
+		next, err := openDir(fd, part, display, e.rootUID, noGroupOtherWrite)
+		closeFD(fd)
+		if err != nil {
+			return -1, err
+		}
+		fd = next
+	}
+	return fd, nil
+}
+
+// readFileAt reads name in dfd once (R21a): O_NOFOLLOW, a regular file
+// with one link, owned by owner, none of the forbidden mode bits, at most
+// limit bytes.
+func readFileAt(dfd int, name, display string, owner int, forbidden uint32, limit int64) ([]byte, error) {
+	fd, err := unix.Openat(dfd, name, readFlags, 0)
+	if err != nil {
+		return nil, openErr(display, err)
+	}
+	f := os.NewFile(uintptr(fd), display)
+	defer func() { _ = f.Close() }()
+	if err := checkFD(fd, display, unix.S_IFREG, owner, forbidden); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		clear(data)
+		return nil, fmt.Errorf("warden-admin: read %s: %w", display, err)
+	}
+	if int64(len(data)) > limit {
+		clear(data)
+		return nil, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
+	}
+	return data, nil
+}
+
+// readEnrollmentBundle reads the --enrollment-bundle file once (§4.6,
+// R21a): no symlink in the path, regular, one link, owned by e.rootUID,
+// mode 0600 or 0400, at most 64 KiB.
+func readEnrollmentBundle(e env, abs string) ([]byte, error) {
+	dfd, err := openPath(e, path.Dir(abs))
+	if err != nil {
+		return nil, err
+	}
+	defer closeFD(dfd)
+	// 0600 or 0400: only the owner's read and write bits may be set.
+	return readFileAt(dfd, path.Base(abs), abs, e.rootUID, 0o177, maxEnrollBundleBytes)
+}
+
+// checkTrust is §5.1 phase A step 3: the install bundle, read once
+// (R21a), then R21 steps 1–6. controlPlaneCA is the DER of the
+// enrollment bundle's controlplane_ca. It writes nothing.
+func checkTrust(e env, a installArgs, controlPlaneCA []byte) (*verifiedTrust, error) {
+	f, err := readInstallBundle(e, a.InstallBundle)
+	if err != nil {
+		return nil, err
+	}
+	return verifyTrust(f, a, controlPlaneCA, e.arch, e.now())
+}
+
+// readInstallBundle reads every install-bundle file once (§4.6, R21a).
+// The directory is owned by e.rootUID, not group- or other-writable, not
+// a symlink; an entry that is not an install-bundle name refuses.
+func readInstallBundle(e env, abs string) (bundleFiles, error) {
+	dfd, err := openPath(e, abs)
+	if err != nil {
+		return bundleFiles{}, err
+	}
+	defer closeFD(dfd)
+	names, err := listDir(dfd, abs)
+	if err != nil {
+		return bundleFiles{}, err
+	}
+	f := bundleFiles{Binaries: map[string][]byte{}}
+	limits := map[string]struct {
+		dst   *[]byte
+		limit int64
+	}{
+		fileRootKey:    {&f.RootKey, maxRootKeyBytes},
+		fileKeyset:     {&f.Keyset, trustdoc.MaxKeysetBytes},
+		fileCatalog:    {&f.Catalog, trustdoc.MaxCatalogBytes},
+		fileRelease:    {&f.Release, trustdoc.MaxReleaseBytes},
+		fileReleaseKey: {&f.ReleaseKey, maxReleaseKeyFile},
+	}
+	for _, n := range names {
+		display := abs + "/" + n
+		if l, ok := limits[n]; ok {
+			if *l.dst, err = readFileAt(dfd, n, display, e.rootUID, noGroupOtherWrite, l.limit); err != nil {
+				return bundleFiles{}, err
+			}
+			continue
+		}
+		if !isBinaryName(n, e.arch) {
+			return bundleFiles{}, fmt.Errorf("%w: %s is not an install-bundle file", errUnsafe, display)
+		}
+		if f.Binaries[n], err = readFileAt(dfd, n, display, e.rootUID, noGroupOtherWrite, maxBinaryBytes); err != nil {
+			return bundleFiles{}, err
+		}
+	}
+	return f, nil
+}
+
+// isBinaryName: only this architecture's §4.1 names; another arch's
+// binary is an unknown entry (fail closed).
+func isBinaryName(n, arch string) bool {
+	for _, b := range binaryNames(arch) {
+		if n == b {
+			return true
+		}
+	}
+	return false
+}
+
+// listDir lists dfd's entries without reopening it by path.
+func listDir(dfd int, display string) ([]string, error) {
+	dup, err := unix.Dup(dfd)
+	if err != nil {
+		return nil, fmt.Errorf("warden-admin: dup: %w", err)
+	}
+	d := os.NewFile(uintptr(dup), display)
+	defer func() { _ = d.Close() }()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return nil, fmt.Errorf("warden-admin: list %s: %w", display, err)
+	}
+	return names, nil
+}
+
+func openDir(dfd int, name, display string, owner int, forbidden uint32) (int, error) {
+	fd, err := unix.Openat(dfd, name, dirFlags, 0)
+	if err != nil {
+		return -1, openErr(display, err)
+	}
+	if err := checkFD(fd, display, unix.S_IFDIR, owner, forbidden); err != nil {
+		closeFD(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+func checkFD(fd int, display string, kind uint32, owner int, forbidden uint32) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("warden-admin: stat %s: %w", display, err)
+	}
+	switch {
+	case st.Mode&unix.S_IFMT != kind:
+		return fmt.Errorf("%w: %s has the wrong file type", errUnsafe, display)
+	case int64(st.Uid) != int64(owner):
+		return fmt.Errorf("%w: %s is owned by uid %d, want %d", errUnsafe, display, st.Uid, owner)
+	case st.Mode&forbidden != 0:
+		return fmt.Errorf("%w: %s has mode %04o", errUnsafe, display, st.Mode&0o7777)
+	case kind == unix.S_IFREG && st.Nlink != 1:
+		return fmt.Errorf("%w: %s has %d hard links", errUnsafe, display, st.Nlink)
+	}
+	return nil
+}
+
+// openErr reports a symlink (ELOOP, or ENOTDIR for a symlink opened as a
+// directory) as errUnsafe and keeps "does not exist" testable.
+func openErr(display string, err error) error {
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+		return fmt.Errorf("%w: %s is a symlink or not a directory", errUnsafe, display)
+	}
+	return &os.PathError{Op: "open", Path: display, Err: err}
+}
+
+func closeFD(fd int) {
+	if fd >= 0 {
+		_ = unix.Close(fd)
+	}
+}
