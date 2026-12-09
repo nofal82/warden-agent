@@ -165,6 +165,18 @@ func trustStateRefusals() []struct {
 		{"duplicate playbook_id in unfrozen", mutTS(clearedTS, func(ts *wardenv1.TrustStateFile) {
 			ts.Unfrozen = append(ts.Unfrozen, &wardenv1.UnfrozenPlaybook{PlaybookId: "disk-cleanup", UnfrozenAt: fakeNow - 90})
 		})},
+		// Added with the move, so this package reaches its own coverage
+		// gate: each row breaks one rule the executor tests covered.
+		{"unknown floor_state", mutTS(installerTS, func(ts *wardenv1.TrustStateFile) { ts.FloorState = wardenv1.FloorState(5) })},
+		{"pending without recovery_time", mutTS(pendingTS, func(ts *wardenv1.TrustStateFile) { ts.RecoveryTime = 0 })},
+		{"no keyset record", mutTS(installerTS, func(ts *wardenv1.TrustStateFile) { ts.Keyset = nil })},
+		{"catalog RECORDED with sequence 0", mutTS(installerTS, func(ts *wardenv1.TrustStateFile) { ts.Catalog = known(0, h32(0x22)) })},
+		{"keyset sequence_state unspecified", mutTS(installerTS, func(ts *wardenv1.TrustStateFile) {
+			ts.Keyset = &wardenv1.TrustRecord{Sequence: 1, HashState: hashKnown, Hash: h32(0x11)}
+		})},
+		{"keyset hash_state unspecified", mutTS(installerTS, func(ts *wardenv1.TrustStateFile) {
+			ts.Keyset = &wardenv1.TrustRecord{SequenceState: seqRecorded, Sequence: 1}
+		})},
 	}
 }
 
@@ -209,6 +221,12 @@ func TestParseTrustStateRefusals(t *testing.T) {
 func TestMarshalTrustStateRefusesInvalid(t *testing.T) {
 	for name, ts := range map[string]*wardenv1.TrustStateFile{
 		"format_version 2": func() *wardenv1.TrustStateFile { s := installerTS(); s.FormatVersion = 2; return s }(),
+		// proto refuses to encode a string that is not UTF-8.
+		"playbook_id not UTF-8": func() *wardenv1.TrustStateFile {
+			s := installerTS()
+			s.Frozen = []*wardenv1.FrozenPlaybook{{PlaybookId: "pb-\xff", FrozenAt: fakeNow - 1}}
+			return s
+		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if b, err := MarshalTrustState(ts); err == nil || b != nil {
