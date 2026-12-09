@@ -1,4 +1,4 @@
-package executor
+package truststate
 
 import (
 	"errors"
@@ -16,8 +16,9 @@ import (
 const MaxTrustStateBytes = 16384
 
 const (
-	recoveryIDLen  = 24
-	maxListEntries = 64
+	recoveryIDLen = 24
+	// MaxListEntries is the most frozen or unfrozen entries (§4.4a).
+	MaxListEntries = 64
 )
 
 // playbookIDRE is the action-envelope §4.2 playbook id.
@@ -122,7 +123,7 @@ func recordOK(r *wardenv1.TrustRecord, manifest bool) bool {
 // playbookList: 0–64 entries, strictly sorted by a §4.2 playbook id, each
 // time 1 … 2^63 − 1.
 func playbookList(n int, entry func(int) (string, int64)) bool {
-	if n > maxListEntries {
+	if n > MaxListEntries {
 		return false
 	}
 	prev := ""

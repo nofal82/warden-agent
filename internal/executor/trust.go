@@ -18,6 +18,7 @@ import (
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
 	"github.com/nofal82/warden-agent/internal/executorstore"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
+	"github.com/nofal82/warden-agent/internal/truststate"
 )
 
 // File limits: the trust-document kinds of signing-and-updates §4.2, a
@@ -63,9 +64,9 @@ func (s *Service) load() *trust {
 		return t
 	}
 	s.openStore()
-	raw, err := s.p.ReadFile(s.paths.TrustState, 0o600, 1, MaxTrustStateBytes)
+	raw, err := s.p.ReadFile(s.paths.TrustState, 0o600, 1, truststate.MaxTrustStateBytes)
 	if err == nil {
-		t.file, err = ParseTrustState(raw)
+		t.file, err = truststate.ParseTrustState(raw)
 	}
 	if err != nil {
 		// R31 budget: the failure class and the hash of what was read.
