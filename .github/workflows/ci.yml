@@ -92,6 +92,10 @@ jobs:
         run: |
           python3 .github/scripts/test_check_executor_net.py
           python3 .github/scripts/check_executor_net.py
+      - name: Installer links no os/exec or os/user, truststate import rule, and self-test
+        run: |
+          python3 .github/scripts/test_check_admin_deps.py
+          python3 .github/scripts/check_admin_deps.py
       - name: Executor line ceiling (decision 0014 gate 4) and its self-test
         run: |
           python3 .github/scripts/test_check_executor_lines.py

@@ -2,8 +2,10 @@
 """CI gate for decision 0014 exit gate 4: executor statement coverage >= 90 %.
 
 Runs exactly the command of the decision:
-  go test -coverpkg=./internal/executor/...,./cmd/warden-executor/... \
-      -coverprofile=cover.out ./internal/executor/... ./cmd/warden-executor/...
+  go test -coverpkg=./internal/executor/...,./cmd/warden-executor/...,./internal/truststate/... \
+      -coverprofile=cover.out ./internal/executor/... ./cmd/warden-executor/... ./internal/truststate/...
+(internal/truststate added when it moved out of the executor unchanged: Go
+reviewer round 6.)
   go tool cover -func=cover.out
 and reads the "total" line. Skipped only while neither tree has a Go file.
 
@@ -26,12 +28,12 @@ import re
 import subprocess
 import sys
 
-TREES = ("internal/executor", "cmd/warden-executor")
+TREES = ("internal/executor", "cmd/warden-executor", "internal/truststate")
 TEST_CMD = [
     "go", "test",
-    "-coverpkg=./internal/executor/...,./cmd/warden-executor/...",
+    "-coverpkg=./internal/executor/...,./cmd/warden-executor/...,./internal/truststate/...",
     "-coverprofile=cover.out",
-    "./internal/executor/...", "./cmd/warden-executor/...",
+    "./internal/executor/...", "./cmd/warden-executor/...", "./internal/truststate/...",
 ]
 STORE_TREES = ("internal/executorstore",)
 STORE_TEST_CMD = [

@@ -3,7 +3,9 @@
 
 Counts every physical line (blank lines and comments included, so the count
 cannot be shrunk by formatting) of the non-test, non-generated Go files under
-internal/executor/ and cmd/warden-executor/, and fails when the total is above
+internal/executor/, cmd/warden-executor/ and internal/truststate/ (the
+trust-state format, moved out of the executor unchanged: Go reviewer round 6),
+and fails when the total is above
 3,300.
 
   * non-test: the file name does not end in _test.go
@@ -25,7 +27,7 @@ import os
 import re
 import sys
 
-TREES = ("internal/executor", "cmd/warden-executor")
+TREES = ("internal/executor", "cmd/warden-executor", "internal/truststate")
 # M2 executor ceiling 3,300: Go reviewer ruling dated 2026-12-01.
 CEILING = 3300
 # The section 4.4 store: Go reviewer, 2026-12-01, round 5.

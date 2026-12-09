@@ -14,6 +14,7 @@ import (
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
 	"github.com/nofal82/warden-agent/internal/executor/ipcserver"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
+	"github.com/nofal82/warden-agent/internal/truststate"
 )
 
 // seqStepLimit is MAX_SEQUENCE_STEP (signing-and-updates R7a).
@@ -135,10 +136,10 @@ func (s *Service) commit(t *trust, next *wardenv1.TrustStateFile, raw []byte) bo
 // unfrozen entry, or over MAX_TRUST_STATE_BYTES; OQ30) is also a WARN that
 // names the whole unfrozen list, so root can see what to repair.
 func (s *Service) writeTrust(t *trust, next *wardenv1.TrustStateFile) bool {
-	b, err := MarshalTrustState(next)
+	b, err := truststate.MarshalTrustState(next)
 	if err == nil {
 		err = s.p.WriteFile(s.paths.TrustState, b, 0o600)
-	} else if len(next.GetFrozen()) > maxListEntries || len(next.GetUnfrozen()) > maxListEntries || proto.Size(next) > MaxTrustStateBytes {
+	} else if len(next.GetFrozen()) > truststate.MaxListEntries || len(next.GetUnfrozen()) > truststate.MaxListEntries || proto.Size(next) > truststate.MaxTrustStateBytes {
 		ids := make([]string, 0, len(next.GetUnfrozen()))
 		for _, u := range next.GetUnfrozen() {
 			ids = append(ids, u.GetPlaybookId())

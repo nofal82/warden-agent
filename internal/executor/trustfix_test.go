@@ -36,6 +36,7 @@ import (
 	"github.com/nofal82/warden-agent/internal/executor/primitives"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
+	"github.com/nofal82/warden-agent/internal/truststate"
 )
 
 // The Service is the IPC handler (api76: "Service is the Handler").
@@ -428,7 +429,7 @@ func (fx *trustFix) readTrust() *wardenv1.TrustStateFile {
 	if err != nil {
 		fx.t.Fatal(err)
 	}
-	ts, err := ParseTrustState(b)
+	ts, err := truststate.ParseTrustState(b)
 	if err != nil {
 		fx.t.Fatalf("executor wrote a trust-state file it would refuse: %v", err)
 	}
