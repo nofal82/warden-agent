@@ -18,7 +18,7 @@ GOVULNCHECK_VERSION   := v1.9.0
 GITLEAKS_VERSION      := v8.30.1
 
 .DEFAULT_GOAL := help
-.PHONY: help tools rules hooks-test executor-net executor-lines executor-cover no-test-hooks fmt lint sec vuln test fuzz-short ci build clean
+.PHONY: help tools rules hooks-test admin-deps executor-net executor-lines executor-cover no-test-hooks fmt lint sec vuln test fuzz-short ci build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -34,6 +34,10 @@ rules: ## Warden rule checker: no shell, no secrets, os/exec only where allowed
 
 hooks-test: ## Self-test the Claude Code guard hooks
 	python3 .claude/hooks/test_hooks.py
+
+admin-deps: ## agent-packaging AC2: warden-admin links no os/exec and no os/user
+	python3 .github/scripts/test_check_admin_deps.py
+	python3 .github/scripts/check_admin_deps.py
 
 executor-net: ## executor-ipc AC2a: executor has no network deps, dials, resolvers or extra listeners
 	python3 .github/scripts/test_check_executor_net.py
@@ -109,7 +113,7 @@ fuzz-short: ## Run every Go fuzz test for FUZZTIME each (default 30s)
 	done; \
 	if [ $$found = 0 ]; then echo "fuzz-short: no fuzz tests yet"; fi
 
-ci: rules hooks-test executor-net executor-lines lint sec vuln test executor-cover no-test-hooks ## Everything CI runs, locally
+ci: rules hooks-test admin-deps executor-net executor-lines lint sec vuln test executor-cover no-test-hooks ## Everything CI runs, locally
 
 build: ## Build binaries into ./bin
 ifneq ($(HAS_GO),)

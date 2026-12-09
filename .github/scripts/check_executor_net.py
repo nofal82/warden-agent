@@ -2,7 +2,8 @@
 """CI gate for executor-ipc AC2a (R2, R2a): the executor has no network.
 
 Scope: every Go package under internal/executor/, cmd/warden-executor/ and
-internal/executorstore/ (the section 4.4 store, linked into the executor)
+internal/executorstore/ (the section 4.4 store, linked into the executor) and
+internal/truststate/ (the trust-state format, linked into the executor)
 (non-test files; tests may dial the executor's own Unix socket as a client).
 
 Fails (exit 1) when:
@@ -29,7 +30,7 @@ import re
 import subprocess
 import sys
 
-SCAN_DIRS = ("internal/executor", "cmd/warden-executor", "internal/executorstore")
+SCAN_DIRS = ("internal/executor", "cmd/warden-executor", "internal/executorstore", "internal/truststate")
 MAX_LISTENERS = 2  # R1: agent socket and root socket
 
 FORBIDDEN_EXACT = {"net/smtp", "crypto/tls"}
