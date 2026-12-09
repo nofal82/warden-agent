@@ -14,12 +14,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/nofal82/warden-agent/internal/executor/resultkey"
 	"github.com/nofal82/warden-agent/internal/executor/rootfile"
+	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 
 // rootKeyTree makes a 0700 top and etc directory for the root key file.
@@ -87,16 +89,29 @@ func TestReadRootKey(t *testing.T) {
 		{"rsa public key type", pemOf(rsaType, der, nil)},
 		{"p-256 key", pemOf("PUBLIC KEY", spkiDER(t, &ec.PublicKey), nil)},
 		{"non-canonical der long-form length", pemOf("PUBLIC KEY", longForm, nil)},
-		{"empty file", nil},
+		{"blank line before the block", append([]byte("\n"), good...)},
+		{"crlf on the final line only", append(bytes.TrimSuffix(good, []byte("\n")), "\r\n"...)},
 	}
 	for _, c := range refused {
 		t.Run(c.name, func(t *testing.T) {
 			p, path := rootKeyTree(t)
 			putRootKey(t, path, c.file)
-			if pub, fp, err := readRootKey(p, path); err == nil || pub != nil || fp != nil {
+			pub, fp, err := readRootKey(p, path)
+			if err == nil || pub != nil || fp != nil {
 				t.Fatalf("accepted (err %v, key %v, fp %x); §4.3 requires refusal", err, pub != nil, fp)
 			}
+			// The parser refuses, not an earlier read check.
+			var rej *trustdoc.Rejection
+			if !errors.As(err, &rej) {
+				t.Fatalf("refused by %v, not by the §4.3 parser", err)
+			}
 		})
+	}
+	// An empty file is refused by the file policy (minimum size 1) first.
+	p, path = rootKeyTree(t)
+	putRootKey(t, path, nil)
+	if _, _, err := readRootKey(p, path); err == nil {
+		t.Fatal("empty root key file accepted")
 	}
 }
 
