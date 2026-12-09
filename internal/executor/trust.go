@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"regexp"
@@ -161,25 +162,19 @@ func hashIs(h [sha256.Size]byte, r *wardenv1.TrustRecord) bool {
 	return r.GetHashState() == wardenv1.HashState_HASH_STATE_KNOWN && bytes.Equal(h[:], r.GetHash())
 }
 
-// readRootKey accepts only the canonical PEM of signing-and-updates §4.3:
-// one PUBLIC KEY block, no headers, nothing before or after but one final
-// newline, an Ed25519 DER that re-marshals to the same bytes.
-// It also returns the fingerprint, the SHA-256 of that DER (§4.7 field 19).
+// readRootKey reads the root key file and accepts only the canonical PEM
+// of signing-and-updates §4.3, with the parser the installer uses
+// (trustdoc.ParseRootKeyPEM), so the two cannot disagree. It also returns
+// the fingerprint, the SHA-256 of the DER (§4.7 field 19).
 func readRootKey(p rootfile.Policy, path string) (ed25519.PublicKey, []byte, error) {
 	b, err := p.ReadFile(path, 0o600, 1, maxRootKeyBytes)
 	if err != nil {
 		return nil, nil, err
 	}
-	blk, _ := pem.Decode(b)
-	if blk == nil || blk.Type != "PUBLIC KEY" || !bytes.Equal(pem.EncodeToMemory(blk), b) {
-		return nil, nil, errors.New("root key is not one canonical PUBLIC KEY block")
+	key, fp, err := trustdoc.ParseRootKeyPEM(b)
+	if err != nil {
+		return nil, nil, fmt.Errorf("root key: %w", err)
 	}
-	pub, err := x509.ParsePKIXPublicKey(blk.Bytes)
-	key, ok := pub.(ed25519.PublicKey)
-	if der, merr := x509.MarshalPKIXPublicKey(key); err != nil || !ok || merr != nil || !bytes.Equal(der, blk.Bytes) {
-		return nil, nil, errors.New("root key is not a canonical Ed25519 public key")
-	}
-	fp := sha256.Sum256(blk.Bytes)
 	return key, fp[:], nil
 }
 
