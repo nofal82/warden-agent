@@ -22,10 +22,12 @@ var errUnsafe = errors.New("warden-admin: unsafe file or directory")
 // uses root "/" and uid 0; tests use a temporary directory and their own
 // uid, which is why the owner is a parameter.
 type env struct {
-	root    string // filesystem root; every absolute path is under it
-	rootUID int    // required owner of inputs and their directories
-	now     func() time.Time
-	arch    string // runtime.GOARCH: amd64 or arm64
+	root         string // filesystem root; every absolute path is under it
+	rootUID      int    // required owner of inputs and system directories
+	now          func() time.Time
+	arch         string // runtime.GOARCH: amd64 or arm64
+	outboxFS     func(parentFD, fd int) (outboxFS, error)
+	homeWritable homeWritableFunc
 }
 
 // maxEnrollBundleBytes is agent-identity §4.3's 64 KiB.
