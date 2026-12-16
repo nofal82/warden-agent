@@ -783,3 +783,41 @@ func FuzzInstallEnrollmentBundleField(f *testing.F) {
 		}
 	})
 }
+
+// Recorded decision (#108 1b-i): a distribution without /usr/local/libexec
+// gets it created, root 0755, before the binaries; a libexec that is
+// group- or other-writable refuses before anything is written.
+func TestInstallLibexecAbsentOrUnsafe(t *testing.T) {
+	t.Parallel()
+	t.Run("absent", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		if err := os.Remove(w.path("usr/local/libexec")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.runB(t, w.env()); err != nil {
+			t.Fatalf("install = %v", err)
+		}
+		fi, err := os.Lstat(w.path("usr/local/libexec"))
+		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("usr/local/libexec = %v, %v; want a 0755 directory", fi, err)
+		}
+		if _, err := os.Stat(w.path("usr/local/libexec/warden/warden-agent")); err != nil {
+			t.Errorf("agent binary: %v", err)
+		}
+	})
+	t.Run("group-writable", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		if err := os.Chmod(w.path("usr/local/libexec"), 0o775); err != nil { // #nosec G302 -- the unsafe mode under test
+			t.Fatal(err)
+		}
+		_, _, err := w.runB(t, w.env())
+		if !errors.Is(err, errUnsafe) {
+			t.Fatalf("install = %v, want errUnsafe", err)
+		}
+		if _, err := os.Lstat(w.path("usr/local/libexec/warden")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("usr/local/libexec/warden exists after the refusal: %v", err)
+		}
+	})
+}

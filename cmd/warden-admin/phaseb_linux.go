@@ -249,10 +249,12 @@ func (w writer) agentState(s *installState) (string, error) {
 	}
 	defer closeFD(dir)
 	exp := strconv.FormatInt(s.b.ExpiresAt, 10)
+	token := []byte(s.b.Token)
+	defer clear(token) // best effort: the string itself cannot be cleared
 	for _, f := range []struct {
 		name string
 		data []byte
-	}{{identity.FileToken, []byte(s.b.Token)}, {identity.FileTokenExpires, []byte(exp)}} {
+	}{{identity.FileToken, token}, {identity.FileTokenExpires, []byte(exp)}} {
 		if err := w.file(dir, f.name, "var/lib/warden-agent/identity/"+f.name, w.agent, w.agentGID, 0o600, f.data); err != nil {
 			return "", err
 		}
