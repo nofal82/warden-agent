@@ -274,6 +274,9 @@ func TestInstallSetsLogACL(t *testing.T) {
 	w.wantACL(t, logErrRel, xattrAccess, wantFileAccess(6, 4, 0, uid))
 	post := aclSnapshot(t, w.root)
 	for p, b := range preACL {
+		if _, gone := post[p]; !gone {
+			continue // the enrollment bundle, removed by R27
+		}
 		if rel, _ := filepath.Rel(w.root, p); rel != logDirRel && rel != logErrRel && post[p] != b {
 			t.Errorf("%s ACL changed: only %s and %s get entries", rel, logDirRel, logErrRel)
 		}
