@@ -65,7 +65,7 @@ func TestTrustRefusesReviewCases(t *testing.T) {
 		name string
 		want error
 	}{
-		{fileRootKey, errRootKey}, {fileKeyset, errKeyset}, {fileReleaseKey, errReleaseKey},
+		{fileRootKey, errRootKey}, {fileKeyset, errKeyset},
 		{fileCatalog, errCatalog}, {fileRelease, errRelease}, {"warden-admin-" + testArch, errBinary},
 	} {
 		t.Run("missing "+c.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestEnrollmentBundleUnreadableModes(t *testing.T) {
 	for _, m := range []os.FileMode{0, 0o200} {
 		w := newWorld(t).build()
 		chmod(enrollRel, m)(w)
-		if _, err := readEnrollmentBundle(w.env(), enrollPath); !errors.Is(err, errUnsafe) {
+		if _, err := readEnrollmentBundle(w.env(), enrollPath, testState(t)); !errors.Is(err, errUnsafe) {
 			t.Errorf("mode %04o: readEnrollmentBundle = %v, want errUnsafe", m, err)
 		}
 	}
@@ -108,9 +108,9 @@ func FuzzReadInstallBundle(f *testing.F) {
 	f.Add(uint8(0), []byte("x"), uint32(0))
 	f.Add(uint8(1), []byte{}, uint32(4097))
 	f.Add(uint8(5), []byte("binary"), uint32(64<<20+1))
-	f.Add(uint8(7), []byte("README"), uint32(0))
+	f.Add(uint8(6), []byte("README"), uint32(0))
 	f.Fuzz(func(t *testing.T, which uint8, data []byte, grow uint32) {
-		names := append([]string{fileRootKey, fileKeyset, fileCatalog, fileRelease, fileReleaseKey}, binaryNames(testArch)...)
+		names := append([]string{fileRootKey, fileKeyset, fileCatalog, fileRelease}, binaryNames(testArch)...)
 		root := t.TempDir()
 		dir := filepath.Join(root, "root", "install-bundle")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -144,7 +144,7 @@ func FuzzReadInstallBundle(f *testing.F) {
 			t.Fatal(err)
 		}
 		got := map[string][]byte{fileRootKey: bf.RootKey, fileKeyset: bf.Keyset, fileCatalog: bf.Catalog,
-			fileRelease: bf.Release, fileReleaseKey: bf.ReleaseKey}
+			fileRelease: bf.Release}
 		for k, v := range bf.Binaries {
 			got[k] = v
 		}

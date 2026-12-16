@@ -45,26 +45,26 @@ func TestHomeWritable(t *testing.T) {
 	}
 }
 
-// runMain's interim exit codes (#108 part 1a-ii, until 1b): 2 usage,
-// 3 every phase A check passed and nothing was written, 1 a refusal.
+// runMain's final exit codes (#108 part 1b-i): 2 usage, 1 a refusal or
+// a stop, 0 installed. Refusals run first and change nothing; the valid
+// install runs next, and a second install on the installed tree refuses
+// (R19; the enrollment bundle is gone).
 func TestRunMainExitCodes(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t).build()
 	before := snapshot(t, w.root)
 	var out, errOut bytes.Buffer
-	for _, c := range []struct {
-		args []string
-		want int
-	}{
-		{nil, 2},
-		{[]string{"uninstall"}, 2},
-		{append([]string{"install"}, w.args()...), 3},
-		{append([]string{"install"}, append(w.args(), "--extra")...), 1},
-	} {
-		if got := runMain(0, w.env(), c.args, &out, &errOut); got != c.want {
-			t.Errorf("runMain(%q) = %d, want %d (stderr %q)", c.args, got, c.want, errOut.String())
+	run := func(args []string, want int) {
+		t.Helper()
+		if got := runMain(0, w.env(), args, &out, &errOut); got != want {
+			t.Errorf("runMain(%q) = %d, want %d (stderr %q)", args, got, want, errOut.String())
 		}
 	}
+	run(nil, 2)
+	run([]string{"uninstall"}, 2)
+	run(append([]string{"install"}, append(w.args(), "--extra")...), 1)
 	assertUnchanged(t, before, snapshot(t, w.root))
+	run(append([]string{"install"}, w.args()...), 0)
+	run(append([]string{"install"}, w.args()...), 1)
 	w.assertNoSecret(t, out.String()+errOut.String())
 }
