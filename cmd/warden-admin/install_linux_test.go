@@ -2,12 +2,13 @@ package main
 
 // Failure and attack tests for install phase A (issue #108 part 1a;
 // agent-packaging R18–R21a, R29, R30, §4.6, §5.1 phase A, AC1, AC2a,
-// AC12, AC13, AC13a, AC19, AC24; agent-identity R10a, R10b). Every run
-// asserts that the temporary root's whole tree (paths, types, modes,
-// owners, link counts, sizes, mtimes, contents) is unchanged afterwards,
-// for refusals and for the all-valid run alike, because this build has no
-// phase B. Written before the implementation: every test fails against the
-// stubs of 5e8fda6.
+// AC12, AC13, AC13a, AC19, AC24; agent-identity R10a, R10b). Every
+// refusal asserts that the temporary root's whole tree (paths, types,
+// modes, owners, link counts, sizes, mtimes, contents) is unchanged
+// afterwards. Since 1b-i the unmodified world installs (phase B), so the
+// control runs succeed; phase B itself is tested in phaseb_linux_test.go.
+// release-key.der is gone (Go reviewer ruling, round 6, 2026-12-09: R21
+// step 4 folded into step 5).
 
 import (
 	"bytes"
@@ -30,15 +31,15 @@ type variant struct {
 	after func(*world) // after build, on disk
 }
 
-// runVariants runs the unmodified world first, which must pass every
-// phase A check (errPhaseB), so each refusal below is the variant's own.
+// runVariants runs the unmodified world first, which must install, so
+// each refusal below is the variant's own.
 func runVariants(t *testing.T, vs []variant, want ...error) {
 	t.Helper()
 	t.Run("control", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t).build()
-		if err := w.run(t); !errors.Is(err, errPhaseB) {
-			t.Fatalf("control: install(unmodified) = %v, want errPhaseB", err)
+		if _, _, err := w.runB(t, w.env()); err != nil {
+			t.Fatalf("control: install(unmodified) = %v, want nil", err)
 		}
 	})
 	for _, v := range vs {
@@ -65,11 +66,12 @@ func runVariants(t *testing.T, vs []variant, want ...error) {
 
 func flipFirst(b []byte) []byte { b[0] ^= 0x01; return b }
 
-// Case 23 (all-valid run): every phase A check passes with each minimum
-// equal to its document's sequence (equal passes), the R30 prerequisites
-// alone are not R19 markers, and install still writes nothing and returns
-// errPhaseB. Also pins the phase A building blocks on the same inputs.
-func TestInstallAllValidWritesNothing(t *testing.T) {
+// Case 23 (all-valid inputs): every phase A building block passes with
+// each minimum equal to its document's sequence (equal passes), and the
+// R30 prerequisites alone are not R19 markers. The install itself is
+// TestInstallWritesPhaseB; these run first because install unlinks the
+// enrollment bundle.
+func TestInstallAllValidPhaseABlocks(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t).build()
 	e := w.env()
@@ -83,10 +85,6 @@ func TestInstallAllValidWritesNothing(t *testing.T) {
 	}
 	if _, err := trustdoc.VerifyCatalog(w.files[fileCatalog], ks); err != nil {
 		t.Fatalf("fixture catalog refused by trustdoc: %v", err)
-	}
-
-	if err := w.run(t); !errors.Is(err, errPhaseB) {
-		t.Fatalf("install(all valid) = %v, want errPhaseB", err)
 	}
 
 	a, err := parseInstallArgs(w.args())
@@ -110,7 +108,7 @@ func TestInstallAllValidWritesNothing(t *testing.T) {
 	}
 	if !bytes.Equal(bf.RootKey, w.files[fileRootKey]) || !bytes.Equal(bf.Keyset, w.files[fileKeyset]) ||
 		!bytes.Equal(bf.Catalog, w.files[fileCatalog]) || !bytes.Equal(bf.Release, w.files[fileRelease]) ||
-		!bytes.Equal(bf.ReleaseKey, w.files[fileReleaseKey]) || len(bf.Binaries) != 3 {
+		len(bf.Binaries) != 3 {
 		t.Error("readInstallBundle bytes differ from the bundle")
 	}
 	for _, n := range binaryNames(testArch) {
@@ -176,15 +174,6 @@ func TestInstallRefusesBadTrust(t *testing.T) {
 				w.ks.ControlplaneCas[0].NotBefore, w.ks.ControlplaneCas[0].NotAfter = testNow.Unix()+1, testNow.Unix()+1000
 			}},
 		}, errControlPlane)
-	})
-	t.Run("step 4 release-key.der", func(t *testing.T) {
-		runVariants(t, []variant{
-			{name: "another P-256 key", setup: func(w *world) { w.releaseKeyFile = spki(w.t, &newEC(w.t).PublicKey) }},
-			{name: "keyset key with a trailing byte (non-canonical)", setup: func(w *world) {
-				w.releaseKeyFile = append(bytes.Clone(w.releaseKeyFile), 0)
-			}},
-			{name: "the key's fingerprint instead of its DER", setup: func(w *world) { w.releaseKeyFile = sum(w.releaseKeyFile) }},
-		}, errReleaseKey)
 	})
 	t.Run("step 5 catalog", func(t *testing.T) {
 		runVariants(t, []variant{
@@ -446,7 +435,7 @@ func TestRunMainRefusesNonRootFirst(t *testing.T) {
 	if msg == "" {
 		t.Fatal("runMain(uid 1000) refused without naming the failed check")
 	}
-	for _, other := range []error{errArgs, errUnsafe, errRootKey, errKeyset, errAccounts, errOutbox, errPrevious, errPhaseB} {
+	for _, other := range []error{errArgs, errUnsafe, errRootKey, errKeyset, errAccounts, errOutbox, errPrevious, errWrite} {
 		if strings.Contains(msg, other.Error()) {
 			t.Errorf("uid refusal reported as %q", other)
 		}

@@ -169,8 +169,6 @@ type world struct {
 	// relMut runs after the artifacts are filled from bins.
 	relMut func(*wardenv1.ReleaseBody)
 	bins   map[string][]byte
-	// releaseKeyFile is release-key.der (default the DER of relKey).
-	releaseKeyFile []byte
 	// fileMut rewrites a bundle file's bytes after signing.
 	fileMut map[string]func([]byte) []byte
 
@@ -196,7 +194,6 @@ func newWorld(t *testing.T) *world {
 	w.ksSigner, w.catSigner, w.relSigner = w.rootKey, w.relKey, w.relKey
 	w.cpDER = newCADER(t, "Fake Control Plane CA")
 	w.enrollCA = w.cpDER
-	w.releaseKeyFile = spki(t, &w.relKey.PublicKey)
 
 	now := testNow.Unix()
 	keys := []*wardenv1.KeyEntry{
@@ -207,7 +204,7 @@ func newWorld(t *testing.T) *world {
 	w.ks = &wardenv1.KeysetBody{
 		FormatVersion: 1, Sequence: keysetSeq, SignedAt: now - 10, Keys: keys,
 		ControlplaneCas: []*wardenv1.CaEntry{{Fingerprint: sum(w.cpDER), NotBefore: now - 1000, NotAfter: now + 1000}},
-		ReleaseKeys:     [][]byte{w.releaseKeyFile},
+		ReleaseKeys:     [][]byte{spki(t, &w.relKey.PublicKey)},
 	}
 	w.cat = &wardenv1.CatalogBody{
 		FormatVersion: 1, Sequence: catalogSeq, PublishedAt: now - 10,
@@ -347,11 +344,10 @@ func (w *world) build() *world {
 	w.write(enrollRel, eb, 0o600)
 
 	w.files = map[string][]byte{
-		fileRootKey:    pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki(t, w.rootKey.Public())}),
-		fileKeyset:     signEd(t, w.ksSigner, litKeyset, w.ks),
-		fileCatalog:    signEC(t, w.catSigner, litCatalog, w.cat),
-		fileRelease:    signEC(t, w.relSigner, litRelease, w.releaseBody()),
-		fileReleaseKey: w.releaseKeyFile,
+		fileRootKey: pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki(t, w.rootKey.Public())}),
+		fileKeyset:  signEd(t, w.ksSigner, litKeyset, w.ks),
+		fileCatalog: signEC(t, w.catSigner, litCatalog, w.cat),
+		fileRelease: signEC(t, w.relSigner, litRelease, w.releaseBody()),
 	}
 	for n, b := range w.bins {
 		w.files[n] = b
@@ -380,6 +376,9 @@ func (w *world) env() env {
 			return w.outbox, nil
 		},
 		homeWritable: notWritable,
+		rootGID:      os.Getgid(),
+		rand:         rand.Reader,
+		afterWrite:   nil,
 	}
 }
 
@@ -477,9 +476,11 @@ func assertUnchanged(t *testing.T, before, after map[string]node) {
 	}
 }
 
-// run calls install with the world's env and arguments, asserts that the
-// tree is unchanged (write-before-verify) and that the output never holds
-// the token or the binding secret, and returns install's error.
+// run is the refusal helper: it calls install with the world's env and
+// arguments, asserts that the tree is unchanged (write-before-verify, R33
+// phase A) and that the output never holds the token or the binding
+// secret, and returns install's error. Successful and phase B runs use
+// runB, which does not assert an unchanged tree.
 func (w *world) run(t *testing.T) error {
 	t.Helper()
 	return w.runWith(t, w.env(), w.args())
@@ -490,12 +491,29 @@ func (w *world) runWith(t *testing.T, e env, args []string) error {
 	before := snapshot(t, w.root)
 	var out bytes.Buffer
 	err := install(e, args, &out, &out)
+	if err == nil {
+		t.Error("install succeeded in a run that expects a refusal")
+	}
 	assertUnchanged(t, before, snapshot(t, w.root))
 	w.assertNoSecret(t, out.String())
 	if err != nil {
 		w.assertNoSecret(t, err.Error())
 	}
 	return err
+}
+
+// runB calls install for a run that may write (success or a phase B
+// stop). It asserts only that neither output nor the error holds the
+// token or the binding secret.
+func (w *world) runB(t *testing.T, e env) (stdout, stderr string, err error) {
+	t.Helper()
+	var o, s bytes.Buffer
+	err = install(e, w.args(), &o, &s)
+	w.assertNoSecret(t, o.String()+s.String())
+	if err != nil {
+		w.assertNoSecret(t, err.Error())
+	}
+	return o.String(), s.String(), err
 }
 
 func (w *world) assertNoSecret(t *testing.T, s string) {
