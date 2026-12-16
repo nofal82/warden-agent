@@ -335,6 +335,12 @@ func (w *world) build() *world {
 	w.write("etc/group", lines(w.group), 0o644)
 	w.write("etc/shadow", lines(w.shadow), 0o640)
 	w.write("var/lib/warden-agent-outbox.img", []byte("FAKE-EXT4-IMAGE"), 0o600)
+	// R1's log directory as Ubuntu ships it: /var/log root:syslog 0775,
+	// /var/log/nginx 0755, both logs 0640 (acl_linux_test.go).
+	w.mkdir("var/log", 0o775)
+	w.mkdir("var/log/nginx", 0o755)
+	w.write("var/log/nginx/error.log", []byte("FAKE-NGINX-ERROR-LOG line 1\n"), 0o640)
+	w.write("var/log/nginx/access.log", []byte("FAKE-NGINX-ACCESS-LOG 192.0.2.1 GET /\n"), 0o640)
 
 	w.enroll["controlplane_ca"] = certPEM(w.enrollCA)
 	eb, err := json.Marshal(w.enroll)
