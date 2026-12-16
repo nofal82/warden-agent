@@ -489,7 +489,7 @@ func (w *world) runWith(t *testing.T, e env, args []string) error {
 	t.Helper()
 	before := snapshot(t, w.root)
 	var out bytes.Buffer
-	err := install(e, args, &out)
+	err := install(e, args, &out, &out)
 	assertUnchanged(t, before, snapshot(t, w.root))
 	w.assertNoSecret(t, out.String())
 	if err != nil {

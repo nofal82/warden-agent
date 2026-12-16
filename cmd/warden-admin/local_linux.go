@@ -20,6 +20,9 @@ var (
 	// errPhaseB: every phase A check passed, but this build has no phase
 	// B (#108 part 1b), so it writes nothing.
 	errPhaseB = errors.New("warden-admin: all checks passed; this build does not write (phase B is not built yet)")
+	// errWrite: a phase B write failed; the server holds inert Warden
+	// files and no unit (R33), cleaned up by §5.4a.
+	errWrite = errors.New("warden-admin: install stopped part-way")
 )
 
 // outboxFS is what R29 checks about the outbox mount point.
@@ -35,7 +38,8 @@ const (
 
 // install runs §5.1 phase A in order and returns the first refusal, or
 // errPhaseB when every check passed. It never writes.
-func install(e env, args []string, out io.Writer) error {
+func install(e env, args []string, stdout, out io.Writer) error {
+	_ = stdout
 	err := phaseA(e, args)
 	if err == nil {
 		err = errPhaseB

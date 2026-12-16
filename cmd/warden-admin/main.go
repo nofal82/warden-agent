@@ -28,7 +28,7 @@ func runMain(uid int, e env, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	_ = stdout // phase B (1b) prints the result-key fingerprint and the root steps (R27)
-	if err := install(e, args[1:], stderr); errors.Is(err, errPhaseB) {
+	if err := install(e, args[1:], stdout, stderr); errors.Is(err, errPhaseB) {
 		return 3
 	}
 	return 1

@@ -28,6 +28,12 @@ type env struct {
 	arch         string // runtime.GOARCH: amd64 or arm64
 	outboxFS     func(parentFD, fd int) (outboxFS, error)
 	homeWritable homeWritableFunc
+	rootGID      int       // group of every root-owned file written (0 in production)
+	rand         io.Reader // crypto/rand.Reader: the result seed (R24)
+	// afterWrite is a test seam, nil in production: called after each
+	// phase B entry (file or directory) is durable, with its path relative
+	// to root; an error stops phase B there.
+	afterWrite func(rel string) error
 }
 
 // maxEnrollBundleBytes is agent-identity §4.3's 64 KiB.
