@@ -640,3 +640,58 @@ func FuzzLogACLExistingXattr(f *testing.F) {
 		w.wantACL(t, logErrRel, xattrAccess, wantFileAccess(6, 4, 0, uid))
 	})
 }
+
+// Review follow-ups (security-reviewer, #108 1b-ii).
+func TestLogACLReviewCases(t *testing.T) {
+	t.Parallel()
+	uid := uint32(os.Getuid()) // #nosec G115 -- a uid
+	// A base-only ACL whose group:: (rw-) is wider than its mask (r--):
+	// the group's effective right is r--, and the new ACL gives it no more.
+	t.Run("group wider than mask", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		w.setACL(logDirRel, xattrAccess, base(aclUserObj, 7), base(aclGroupObj, 6), base(aclMask, 4), base(aclOther, 5))
+		if _, stderr, err := w.runB(t, w.env()); err != nil {
+			t.Fatalf("install = %v (stderr %q)", err, stderr)
+		}
+		w.wantACL(t, logDirRel, xattrAccess, wantDirAccess(7, 4, 5, uid))
+		w.wantACL(t, logDirRel, xattrDefault, wantDirDefault(7, 4, uid))
+	})
+	// A phase B step that fails after the grant leaves the entries for
+	// the §5.4a cleanup, and stderr says so.
+	t.Run("phase B fails after the grant", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		e := w.env()
+		e.afterWrite = func(rel string) error {
+			if rel == "usr/local/libexec/warden" {
+				return errors.New("injected stop")
+			}
+			return nil
+		}
+		_, stderr, err := w.runB(t, e)
+		if !errors.Is(err, errWrite) {
+			t.Fatalf("install = %v, want errWrite", err)
+		}
+		w.wantACL(t, logDirRel, xattrAccess, wantDirAccess(7, 5, 5, uid))
+		if !strings.Contains(stderr, "ACL") || !strings.Contains(stderr, "5.4a") {
+			t.Errorf("stderr does not name the ACL cleanup: %q", stderr)
+		}
+	})
+	// A subdirectory created after the grant inherits mask::r-- and
+	// other::---.
+	t.Run("new subdirectory", func(t *testing.T) {
+		t.Parallel()
+		w := newWorld(t).build()
+		if _, stderr, err := w.runB(t, w.env()); err != nil {
+			t.Fatalf("install = %v (stderr %q)", err, stderr)
+		}
+		if err := os.Mkdir(w.path(logDirRel+"/sub"), 0o755); err != nil { // #nosec G301 -- the umask-022 case under test
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(w.path(logDirRel + "/sub"))
+		if err != nil || fi.Mode().Perm()&0o007 != 0 || fi.Mode().Perm()&0o070 > 0o040 {
+			t.Errorf("new subdirectory mode = %v, %v; want no other bits and group no more than r", fi.Mode(), err)
+		}
+	})
+}

@@ -102,7 +102,7 @@ func install(e env, args []string, stdout, stderr io.Writer) error {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "warden-admin install: %v\n", err)
-		_, _ = fmt.Fprintln(stderr, "No unit was written unless all files were. The enrollment bundle is still in place and holds a live token (R27); remove what phase B wrote with the partial cleanup of agent-packaging §5.4a, then install again with a new bundle.")
+		_, _ = fmt.Fprintln(stderr, "No unit was written unless all files were. The enrollment bundle is still in place and holds a live token (R27); remove what phase B wrote, including the R1 ACL entries on /var/log/nginx, with the partial cleanup of agent-packaging §5.4a, then install again with a new bundle.")
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "warden-admin install: installed.\nResult key fingerprint: %s\n%s", fp, rootSteps)

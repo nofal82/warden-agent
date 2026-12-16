@@ -111,11 +111,18 @@ func checkLogACL(e env, s *installState) error {
 	if err := refuseNamed(s.fd.logDir, logDirPath, aclXattrAccess, aclXattrDefault); err != nil {
 		return err
 	}
-	fd, err := unix.Openat(s.fd.logDir, logFileName, readFlags, 0)
-	switch {
+	// Type first, as readFileAt does, so a device node is never opened.
+	var pre unix.Stat_t
+	switch err := unix.Fstatat(s.fd.logDir, logFileName, &pre, unix.AT_SYMLINK_NOFOLLOW); {
 	case errors.Is(err, unix.ENOENT):
 		return nil // a later error.log inherits the default entry
 	case err != nil:
+		return openErr(logDirPath+"/"+logFileName, err)
+	case pre.Mode&unix.S_IFMT != unix.S_IFREG:
+		return fmt.Errorf("%w: %s/%s is not a regular file", errUnsafe, logDirPath, logFileName)
+	}
+	fd, err := unix.Openat(s.fd.logDir, logFileName, readFlags, 0)
+	if err != nil {
 		return openErr(logDirPath+"/"+logFileName, err)
 	}
 	s.fd.logFile = fd
@@ -237,6 +244,9 @@ func aclTarget(fd int, path string) (target, error) {
 // effectiveGroup is the group's real permission: with an existing access
 // ACL that has a mask, the mode's group bits are the mask, and the group
 // gets group:: AND mask::. Copying the mode bits would widen it.
+// The kernel validated the ACL when it was stored (one entry per base
+// tag, known tags only), so the last GROUP_OBJ and MASK seen are the only
+// ones.
 func effectiveGroup(acl []byte, modeGroup uint16) uint16 {
 	if acl == nil || namedEntry(acl) {
 		return modeGroup
