@@ -46,6 +46,11 @@ type writer struct {
 // (R33). It returns the result-key fingerprint.
 func phaseB(e env, s *installState) (string, error) {
 	w := writer{e: e, root: e.rootUID, gid: e.rootGID, agent: int(s.acct.AgentUID), agentGID: int(s.acct.AgentGID)}
+	// R1's log ACL first: if it cannot be set, it is rolled back and
+	// nothing else has been written.
+	if err := grantLogACL(e, s); err != nil {
+		return "", err
+	}
 	steps := []func(*installState) (string, error){
 		w.binaries, w.executorConf, w.executorState, w.agentConf, w.agentState, w.units,
 	}
