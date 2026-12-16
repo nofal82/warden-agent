@@ -524,3 +524,18 @@ func (w *world) assertNoSecret(t *testing.T, s string) {
 		}
 	}
 }
+
+// testState is an empty installState whose descriptors close with t.
+func testState(t *testing.T) *installState {
+	s := newInstallState()
+	t.Cleanup(s.fd.close)
+	return s
+}
+
+// checkedState runs checkAgentState for the accounts a, as phase A step 5
+// does, and returns the state holding its descriptors.
+func checkedState(t *testing.T, e env, a accounts) (*installState, error) {
+	s := testState(t)
+	s.acct = a
+	return s, checkAgentState(e, s)
+}

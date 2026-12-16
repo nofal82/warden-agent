@@ -91,7 +91,7 @@ func TestInstallAllValidPhaseABlocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseInstallArgs = %v", err)
 	}
-	eb, err := readEnrollmentBundle(e, enrollPath)
+	eb, err := readEnrollmentBundle(e, enrollPath, testState(t))
 	if err != nil {
 		t.Fatalf("readEnrollmentBundle = %v", err)
 	}
@@ -123,11 +123,12 @@ func TestInstallAllValidPhaseABlocks(t *testing.T) {
 	if vt.Keyset.Sequence() != keysetSeq || vt.Catalog.Sequence() != catalogSeq || vt.Release.Sequence() != releaseSeq {
 		t.Error("verifyTrust returned other documents than the bundle's")
 	}
-	if err := checkNoPreviousInstall(e); err != nil {
-		t.Errorf("R30 prerequisites alone count as a previous installation: %v", err)
-	}
-	if err := checkAgentState(e, w.acct(0)); err != nil {
+	s, err := checkedState(t, e, w.acct(0))
+	if err != nil {
 		t.Errorf("checkAgentState(valid) = %v", err)
+	}
+	if err := checkNoPreviousInstall(s); err != nil {
+		t.Errorf("R30 prerequisites alone count as a previous installation: %v", err)
 	}
 }
 
@@ -326,7 +327,13 @@ func TestInstallRefusesPreviousInstall(t *testing.T) {
 				w.mkdir(filepath.Dir(m.rel), 0o755)
 				w.write(m.rel, []byte("x"), 0o644)
 			}
-			if err := checkNoPreviousInstall(w.env()); !errors.Is(err, errPrevious) {
+			// The queue marker is refused by R29 (step 5) too, after every
+			// descriptor R19 uses is open.
+			s, err := checkedState(t, w.env(), w.acct(0))
+			if err != nil && !errors.Is(err, errOutbox) {
+				t.Fatalf("checkAgentState = %v", err)
+			}
+			if err := checkNoPreviousInstall(s); !errors.Is(err, errPrevious) {
 				t.Errorf("checkNoPreviousInstall = %v, want errPrevious", err)
 			}
 			want := errPrevious
@@ -394,10 +401,10 @@ func TestInstallRefusesOutboxAndStateDir(t *testing.T) {
 	t.Run("checkAgentState with another agent uid", func(t *testing.T) {
 		t.Parallel()
 		w := newWorld(t).build()
-		if err := checkAgentState(w.env(), w.acct(0)); err != nil {
+		if _, err := checkedState(t, w.env(), w.acct(0)); err != nil {
 			t.Fatalf("control: checkAgentState(valid) = %v", err)
 		}
-		err := checkAgentState(w.env(), w.acct(1))
+		_, err := checkedState(t, w.env(), w.acct(1))
 		if !errors.Is(err, errOutbox) {
 			t.Errorf("checkAgentState = %v, want errOutbox", err)
 		}

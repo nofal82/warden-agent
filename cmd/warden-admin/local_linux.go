@@ -12,16 +12,14 @@ import (
 )
 
 var (
-	// errPrevious: a marker of a previous installation exists (R19).
+	// errPrevious: a marker of a previous installation exists (R19), or
+	// a phase B target appeared after phase A checked it.
 	errPrevious = errors.New("warden-admin: a previous installation exists")
 	// errOutbox: the outbox filesystem or /var/lib/warden-agent fails
 	// R29 or R30.
 	errOutbox = errors.New("warden-admin: outbox check failed")
-	// errPhaseB: every phase A check passed, but this build has no phase
-	// B (#108 part 1b), so it writes nothing.
-	errPhaseB = errors.New("warden-admin: all checks passed; this build does not write (phase B is not built yet)")
 	// errWrite: a phase B write failed; the server holds inert Warden
-	// files and no unit (R33), cleaned up by §5.4a.
+	// files and no unit (R33), removed by the partial cleanup of §5.4a.
 	errWrite = errors.New("warden-admin: install stopped part-way")
 )
 
@@ -36,40 +34,98 @@ const (
 	outboxBudget     = 96 << 20 // OUTBOX_STORAGE_BUDGET (R28)
 )
 
-// install runs §5.1 phase A in order and returns the first refusal, or
-// errPhaseB when every check passed. It never writes.
-func install(e env, args []string, stdout, out io.Writer) error {
-	_ = stdout
-	err := phaseA(e, args)
-	if err == nil {
-		err = errPhaseB
-	}
-	_, _ = fmt.Fprintf(out, "warden-admin install: %v\n", err)
-	if !errors.Is(err, errArgs) {
-		_, _ = fmt.Fprintln(out, "Nothing was written. The enrollment bundle is still in place and holds a live token (R27).")
-	}
-	return err
+// dirs are the directory descriptors phase A checked; phase B writes
+// only through them, so a path swapped after the check (the agent can
+// write /var/lib/warden-agent) is never followed (R23; agent-identity
+// R34b).
+type dirs struct {
+	bundleDir, etc, systemd, usrLocal, sbin, varLib, agent, outbox int
 }
 
-func phaseA(e env, args []string) error {
+func (d *dirs) close() {
+	for _, fd := range []int{d.bundleDir, d.etc, d.systemd, d.usrLocal, d.sbin, d.varLib, d.agent, d.outbox} {
+		closeFD(fd)
+	}
+}
+
+// installState is what phase A checked and phase B writes: exactly the
+// bytes read once (R21a) and the descriptors that were checked.
+type installState struct {
+	b          *identity.EnrollBundle
+	files      bundleFiles
+	trust      *verifiedTrust
+	acct       accounts
+	fd         dirs
+	bundleName string
+	bundleStat unix.Stat_t // the enrollment bundle as read, for R27
+	binding    []byte      // executor-binding, once the seed exists
+}
+
+func newInstallState() *installState {
+	return &installState{fd: dirs{-1, -1, -1, -1, -1, -1, -1, -1}}
+}
+
+// rootSteps are §5.2 step 1, printed after a successful install (R27).
+const rootSteps = `Root steps now (agent-packaging §5.2 step 1, in this order):
+  systemctl daemon-reload
+  systemctl enable --now warden-executor.service
+  systemctl enable --now warden-agent.service
+The enrollment bundle file was removed; remove every other copy of it.
+`
+
+// install runs §5.1: phase A (checks, no write), then phase B (the
+// writes), then R27. A refusal or a stop leaves the enrollment bundle in
+// place and says so.
+func install(e env, args []string, stdout, stderr io.Writer) error {
+	s := newInstallState()
+	defer s.fd.close()
+	defer func() {
+		if s.b != nil {
+			s.b.Wipe()
+		}
+	}()
+	err := phaseA(e, args, s)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "warden-admin install: %v\n", err)
+		if !errors.Is(err, errArgs) {
+			_, _ = fmt.Fprintln(stderr, "Nothing was written. The enrollment bundle is still in place and holds a live token (R27).")
+		}
+		return err
+	}
+	fp, err := phaseB(e, s)
+	if err == nil {
+		if err = removeBundle(s); err != nil {
+			_, _ = fmt.Fprintf(stderr, "warden-admin install: every file and unit was written, but: %v\nThe enrollment bundle file is still in place and holds a live token: remove it and every copy (R27).\n", err)
+			return err
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "warden-admin install: %v\n", err)
+		_, _ = fmt.Fprintln(stderr, "No unit was written unless all files were. The enrollment bundle is still in place and holds a live token (R27); remove what phase B wrote with the partial cleanup of agent-packaging §5.4a, then install again with a new bundle.")
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "warden-admin install: installed.\nResult key fingerprint: %s\n%s", fp, rootSteps)
+	return nil
+}
+
+func phaseA(e env, args []string, s *installState) error {
 	// Step 1: uid 0 was checked by runMain; arguments (§4.6).
 	a, err := parseInstallArgs(args)
 	if err != nil {
 		return err
 	}
 	// Step 2: the enrollment bundle, read once (R21a).
-	raw, err := readEnrollmentBundle(e, a.EnrollmentBundle)
+	raw, err := readEnrollmentBundle(e, a.EnrollmentBundle, s)
 	if err != nil {
 		return err
 	}
-	b, err := identity.DecodeEnrollBundle(raw, e.now())
+	s.b, err = identity.DecodeEnrollBundle(raw, e.now())
 	clear(raw)
 	if err != nil {
 		return err
 	}
-	defer b.Wipe()
 	// Step 3: trust verification, R21 steps 1–6.
-	if _, err := checkTrust(e, a, b.ControlPlaneCADER); err != nil {
+	if s.files, s.trust, err = checkTrust(e, a, s.b.ControlPlaneCADER); err != nil {
 		return err
 	}
 	// Step 4: accounts (R1–R3).
@@ -77,16 +133,16 @@ func phaseA(e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	acct, err := checkAccounts(af, e.homeWritable)
-	if err != nil {
+	if s.acct, err = checkAccounts(af, e.homeWritable); err != nil {
 		return err
 	}
 	// Step 5: the outbox and /var/lib/warden-agent (R29, R30).
-	if err := checkAgentState(e, acct); err != nil {
+	if err := checkAgentState(e, s); err != nil {
 		return err
 	}
-	// Step 6: no previous installation (R19).
-	return checkNoPreviousInstall(e)
+	// Step 6: no previous installation (R19), through the same
+	// descriptors phase B writes through.
+	return checkNoPreviousInstall(s)
 }
 
 // readAccountFiles reads the three R3 files from e.root/etc.
@@ -108,28 +164,33 @@ func readAccountFiles(e env) (accountFiles, error) {
 	return f, nil
 }
 
-// previousMarkers are R19's markers of a previous installation, relative
-// to the root. The R30 prerequisites are not markers.
-var previousMarkers = []string{
-	"etc/warden-executor", "var/lib/warden-executor", "etc/warden-agent",
-	"var/lib/warden-agent/identity", "var/lib/warden-agent/outbox/queue",
-	"usr/local/libexec/warden/warden-agent", "usr/local/libexec/warden/warden-executor",
-	"usr/local/sbin/warden-admin",
-	"etc/systemd/system/warden-agent.service", "etc/systemd/system/warden-executor.service",
-	`etc/systemd/system/var-lib-warden\x2dagent-outbox.mount`,
-}
-
 // checkNoPreviousInstall is R19: any marker present (of any type, a
-// symlink included) refuses.
-func checkNoPreviousInstall(e env) error {
-	for _, m := range previousMarkers {
-		var st unix.Stat_t
-		err := unix.Fstatat(unix.AT_FDCWD, path.Join(e.root, m), &st, unix.AT_SYMLINK_NOFOLLOW)
-		switch {
-		case err == nil:
-			return fmt.Errorf("%w: /%s exists (R19; M2 supports fresh installs only)", errPrevious, m)
-		case !errors.Is(err, unix.ENOENT):
-			return fmt.Errorf("%w: /%s cannot be checked: %w", errPrevious, m, err)
+// symlink included) refuses. Phase B creates each with mkdirat or a
+// no-replace rename, so one that appears later refuses too.
+func checkNoPreviousInstall(s *installState) error {
+	markers := []struct {
+		fd      int
+		dir     string
+		entries []string
+	}{
+		{s.fd.etc, "etc", []string{"warden-executor", "warden-agent"}},
+		{s.fd.varLib, "var/lib", []string{"warden-executor"}},
+		{s.fd.agent, "var/lib/warden-agent", []string{"identity"}},
+		{s.fd.outbox, "var/lib/warden-agent/outbox", []string{"queue"}},
+		{s.fd.usrLocal, "usr/local", []string{"libexec/warden/warden-agent", "libexec/warden/warden-executor"}},
+		{s.fd.sbin, "usr/local/sbin", []string{"warden-admin"}},
+		{s.fd.systemd, "etc/systemd/system", []string{unitNameAgent, unitNameExecutor, unitNameMount}},
+	}
+	for _, m := range markers {
+		for _, name := range m.entries {
+			var st unix.Stat_t
+			err := unix.Fstatat(m.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+			switch {
+			case err == nil:
+				return fmt.Errorf("%w: /%s/%s exists (R19; M2 supports fresh installs only)", errPrevious, m.dir, name)
+			case !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR):
+				return fmt.Errorf("%w: /%s/%s cannot be checked: %w", errPrevious, m.dir, name, err)
+			}
 		}
 	}
 	return nil
@@ -137,27 +198,29 @@ func checkNoPreviousInstall(e env) error {
 
 // checkAgentState is R29 and R30: /var/lib/warden-agent owned by the
 // agent, mode 0700; the outbox mount point owned by root, a separate
-// filesystem of 1 byte to 96 MiB, with no queue entry.
-func checkAgentState(e env, a accounts) error {
-	libFD, err := openPath(e, "/var/lib")
-	if err != nil {
-		return err
+// filesystem of 1 byte to 96 MiB, with no queue entry. It also opens the
+// other directories phase B writes into, and keeps every descriptor in s;
+// s.acct must be set.
+func checkAgentState(e env, s *installState) error {
+	var err error
+	for _, p := range []struct {
+		dst *int
+		abs string
+	}{{&s.fd.etc, "/etc"}, {&s.fd.varLib, "/var/lib"}, {&s.fd.systemd, "/etc/systemd/system"}, {&s.fd.usrLocal, "/usr/local"}, {&s.fd.sbin, "/usr/local/sbin"}} {
+		if *p.dst, err = openPath(e, p.abs); err != nil {
+			return err
+		}
 	}
-	defer closeFD(libFD)
-	agentFD, err := openDir(libFD, "warden-agent", "/var/lib/warden-agent", int(a.AgentUID), 0)
-	if err != nil {
+	if s.fd.agent, err = openDir(s.fd.varLib, "warden-agent", "/var/lib/warden-agent", int(s.acct.AgentUID), 0); err != nil {
 		return fmt.Errorf("%w: %w (R30)", errOutbox, err)
 	}
-	defer closeFD(agentFD)
-	if err := checkMode(agentFD, "/var/lib/warden-agent", 0o700); err != nil {
+	if err := checkMode(s.fd.agent, "/var/lib/warden-agent", 0o700); err != nil {
 		return err
 	}
-	obFD, err := openDir(agentFD, "outbox", "/var/lib/warden-agent/outbox", e.rootUID, noGroupOtherWrite)
-	if err != nil {
+	if s.fd.outbox, err = openDir(s.fd.agent, "outbox", "/var/lib/warden-agent/outbox", e.rootUID, noGroupOtherWrite); err != nil {
 		return fmt.Errorf("%w: %w (R29)", errOutbox, err)
 	}
-	defer closeFD(obFD)
-	fs, err := e.outboxFS(agentFD, obFD)
+	fs, err := e.outboxFS(s.fd.agent, s.fd.outbox)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: outbox filesystem: %w", errOutbox, err)
@@ -167,7 +230,7 @@ func checkAgentState(e env, a accounts) error {
 		return fmt.Errorf("%w: the outbox filesystem is %d bytes, want 1 to %d (R29)", errOutbox, fs.totalBytes, outboxBudget)
 	}
 	var st unix.Stat_t
-	switch err := unix.Fstatat(obFD, "queue", &st, unix.AT_SYMLINK_NOFOLLOW); {
+	switch err := unix.Fstatat(s.fd.outbox, "queue", &st, unix.AT_SYMLINK_NOFOLLOW); {
 	case err == nil:
 		return fmt.Errorf("%w: the outbox already holds a queue entry (R29)", errOutbox)
 	case !errors.Is(err, unix.ENOENT):

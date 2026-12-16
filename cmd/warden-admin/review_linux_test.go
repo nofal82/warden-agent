@@ -81,7 +81,7 @@ func TestEnrollmentBundleUnreadableModes(t *testing.T) {
 	for _, m := range []os.FileMode{0, 0o200} {
 		w := newWorld(t).build()
 		chmod(enrollRel, m)(w)
-		if _, err := readEnrollmentBundle(w.env(), enrollPath); !errors.Is(err, errUnsafe) {
+		if _, err := readEnrollmentBundle(w.env(), enrollPath, testState(t)); !errors.Is(err, errUnsafe) {
 			t.Errorf("mode %04o: readEnrollmentBundle = %v, want errUnsafe", m, err)
 		}
 	}

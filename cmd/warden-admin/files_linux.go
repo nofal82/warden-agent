@@ -48,11 +48,9 @@ const (
 	// No setuid, setgid or sticky bit on an input file.
 	specialBits    = 0o7000
 	maxBinaryBytes = 64 << 20 // signing-and-updates §4.7
-	// No spec cap for these two (#108): 4 KiB bounds the read; the exact
-	// content check is R21 step 1 (canonical PEM) and step 4 (byte-equal
-	// to the keyset's 91-byte DER).
-	maxRootKeyBytes   = 4096
-	maxReleaseKeyFile = 4096
+	// No spec cap (#108): 4 KiB bounds the read; the exact content check
+	// is R21 step 1 (canonical PEM).
+	maxRootKeyBytes = 4096
 )
 
 // openPath opens the directory abs below e.root one component at a time,
@@ -86,59 +84,67 @@ func openPath(e env, abs string) (int, error) {
 // or FIFO an attacker cannot place anyway is never opened; the checks
 // after the open are on the descriptor that is read.
 func readFileAt(dfd int, name, display string, owner int, forbidden uint32, limit int64, modes ...uint32) ([]byte, error) {
-	var pre unix.Stat_t
+	data, _, err := readFileStat(dfd, name, display, owner, forbidden, limit, modes...)
+	return data, err
+}
+
+// readFileStat is readFileAt that also returns the descriptor's stat.
+func readFileStat(dfd int, name, display string, owner int, forbidden uint32, limit int64, modes ...uint32) ([]byte, unix.Stat_t, error) {
+	var pre, st unix.Stat_t
 	if err := unix.Fstatat(dfd, name, &pre, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil, openErr(display, err)
+		return nil, st, openErr(display, err)
 	}
 	if pre.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, fmt.Errorf("%w: %s is not a regular file", errUnsafe, display)
+		return nil, st, fmt.Errorf("%w: %s is not a regular file", errUnsafe, display)
 	}
 	if err := exactMode(pre, display, modes); err != nil {
-		return nil, err
+		return nil, st, err
 	}
 	fd, err := unix.Openat(dfd, name, readFlags, 0)
 	if err != nil {
-		return nil, openErr(display, err)
+		return nil, st, openErr(display, err)
 	}
 	f := os.NewFile(uintptr(fd), display)
 	defer func() { _ = f.Close() }()
 	if err := checkFD(fd, display, unix.S_IFREG, owner, forbidden); err != nil {
-		return nil, err
+		return nil, st, err
 	}
-	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, fmt.Errorf("warden-admin: stat %s: %w", display, err)
+		return nil, st, fmt.Errorf("warden-admin: stat %s: %w", display, err)
 	}
 	if err := exactMode(st, display, modes); err != nil {
-		return nil, err
+		return nil, st, err
 	}
 	if st.Size > limit {
-		return nil, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
+		return nil, st, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
 	}
 	// LimitReader stays as the backstop for a file that grows after fstat.
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		clear(data)
-		return nil, fmt.Errorf("warden-admin: read %s: %w", display, err)
+		return nil, st, fmt.Errorf("warden-admin: read %s: %w", display, err)
 	}
 	if int64(len(data)) > limit {
 		clear(data)
-		return nil, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
+		return nil, st, fmt.Errorf("%w: %s is over %d bytes", errUnsafe, display, limit)
 	}
-	return data, nil
+	return data, st, nil
 }
 
 // readEnrollmentBundle reads the --enrollment-bundle file once (§4.6,
 // R21a): no symlink in the path, regular, one link, owned by e.rootUID,
-// mode 0600 or 0400, at most 64 KiB.
-func readEnrollmentBundle(e env, abs string) ([]byte, error) {
-	dfd, err := openPath(e, path.Dir(abs))
-	if err != nil {
+// mode 0600 or 0400, at most 64 KiB. It keeps the directory descriptor
+// and the file's identity for the removal of R27.
+func readEnrollmentBundle(e env, abs string, s *installState) ([]byte, error) {
+	var err error
+	if s.fd.bundleDir, err = openPath(e, path.Dir(abs)); err != nil {
 		return nil, err
 	}
-	defer closeFD(dfd)
+	s.bundleName = path.Base(abs)
 	// Exactly 0600 or 0400 (§4.6).
-	return readFileAt(dfd, path.Base(abs), abs, e.rootUID, specialBits|0o177, maxEnrollBundleBytes, 0o600, 0o400)
+	data, st, err := readFileStat(s.fd.bundleDir, s.bundleName, abs, e.rootUID, specialBits|0o177, maxEnrollBundleBytes, 0o600, 0o400)
+	s.bundleStat = st
+	return data, err
 }
 
 // exactMode: with modes given, the permission bits must be one of them,
@@ -158,13 +164,15 @@ func exactMode(st unix.Stat_t, display string, modes []uint32) error {
 
 // checkTrust is §5.1 phase A step 3: the install bundle, read once
 // (R21a), then R21 steps 1–6. controlPlaneCA is the DER of the
-// enrollment bundle's controlplane_ca. It writes nothing.
-func checkTrust(e env, a installArgs, controlPlaneCA []byte) (*verifiedTrust, error) {
+// enrollment bundle's controlplane_ca. It writes nothing; phase B writes
+// the returned bytes.
+func checkTrust(e env, a installArgs, controlPlaneCA []byte) (bundleFiles, *verifiedTrust, error) {
 	f, err := readInstallBundle(e, a.InstallBundle)
 	if err != nil {
-		return nil, err
+		return bundleFiles{}, nil, err
 	}
-	return verifyTrust(f, a, controlPlaneCA, e.arch, e.now())
+	t, err := verifyTrust(f, a, controlPlaneCA, e.arch, e.now())
+	return f, t, err
 }
 
 // readInstallBundle reads every install-bundle file once (§4.6, R21a).
@@ -185,11 +193,10 @@ func readInstallBundle(e env, abs string) (bundleFiles, error) {
 		dst   *[]byte
 		limit int64
 	}{
-		fileRootKey:    {&f.RootKey, maxRootKeyBytes},
-		fileKeyset:     {&f.Keyset, trustdoc.MaxKeysetBytes},
-		fileCatalog:    {&f.Catalog, trustdoc.MaxCatalogBytes},
-		fileRelease:    {&f.Release, trustdoc.MaxReleaseBytes},
-		fileReleaseKey: {&f.ReleaseKey, maxReleaseKeyFile},
+		fileRootKey: {&f.RootKey, maxRootKeyBytes},
+		fileKeyset:  {&f.Keyset, trustdoc.MaxKeysetBytes},
+		fileCatalog: {&f.Catalog, trustdoc.MaxCatalogBytes},
+		fileRelease: {&f.Release, trustdoc.MaxReleaseBytes},
 	}
 	for _, n := range names {
 		display := abs + "/" + n
