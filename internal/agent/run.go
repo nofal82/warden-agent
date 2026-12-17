@@ -100,6 +100,9 @@ func Serve(ctx context.Context, deps Deps) error {
 	defer cancel() // stops the status requests and log collection
 	var ob atomic.Pointer[controlplane.Outbox]
 	link := startExecutor(ctx, deps, &ob)
+	if link.Drain != nil {
+		defer link.Drain() // runs before cancel: the stream has ended
+	}
 	st, err := start(ctx, deps)
 	if err != nil {
 		return err
@@ -175,6 +178,11 @@ type ExecutorLink struct {
 	// Drops is the link's part of HealthReport field 10: the typed-result
 	// pipeline and the relay's withheld bodies (redaction §4.6a).
 	Drops func() []*agentapiv1.RedactDropCount
+	// Drain is the stop drain of agent-api R28a item 2: no new request,
+	// every outstanding reply read or closed (up to LATE_REPLY_LIMIT), and
+	// every reply queued (fsynced) into the outbox. Serve calls it once,
+	// after the stream ended.
+	Drain func()
 }
 
 func (l ExecutorLink) available() func() bool {
@@ -262,7 +270,12 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 	m := ipc.NewMonitor(c, outboxFull, first.on)
 	startAndHand(ctx, m.Start, first, c, identity.ReadRootFile, log)
 	go m.Run(ctx)
-	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops)}
+	drain := func() {
+		c.Stop()
+		c.Wait()
+		relay.Flush()
+	}
+	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops), Drain: drain}
 }
 
 // caHashes is R40: the SHA-256 of each certificate in controlplane-ca.pem,

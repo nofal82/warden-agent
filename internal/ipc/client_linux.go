@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
@@ -29,6 +30,9 @@ const (
 	TrustReplyTimeout   = 30 * time.Second
 	ExecuteReplyTimeout = 330 * time.Second
 	StatusInterval      = 60 * time.Second
+	IPCWriteTimeout     = 10 * time.Second
+	// lateExtra is what LATE_REPLY_LIMIT adds to a client timeout.
+	lateExtra = IPCWriteTimeout + 30*time.Second
 	// Executor result signatures and key IDs (§4.4).
 	SignatureBytes = 64
 	KeyIDBytes     = 32
@@ -64,6 +68,12 @@ var (
 	ErrRequest = errors.New("ipc: request outside its limits")
 	// ErrNotDelivered: R47, re-sends stopped at expires_at + MAX_SKEW.
 	ErrNotDelivered = errors.New("ipc: not delivered: executor unavailable")
+	// ErrLate: the client timeout passed after the request frame was
+	// written; the reply is still read and goes to OnSent (agent-api
+	// R28a). It also matches ErrUnavailable.
+	ErrLate = fmt.Errorf("%w: reply late (agent-api R28a)", ErrUnavailable)
+	// ErrStopping: the client was stopped; no new request is sent (R28a 2).
+	ErrStopping = errors.New("ipc: stopping: no new request")
 )
 
 // Reply is one checked reply. Exactly one of Refusal and the reply fields
@@ -115,7 +125,38 @@ type Client struct {
 	onDial   func(path string)
 	now      func() time.Time
 	sleep    func(ctx context.Context, d time.Duration) error
-	timeouts struct{ connect, status, trust, execute time.Duration }
+	timeouts struct{ connect, status, trust, execute, lateExtra time.Duration }
+
+	// R28a: requests whose frame was written and whose read has not ended.
+	stopMu      sync.Mutex
+	stopped     bool
+	outstanding sync.WaitGroup
+}
+
+// LateReplyLimit is LATE_REPLY_LIMIT for a type's client timeout
+// (agent-api R28a): the timeout + IPC_WRITE_TIMEOUT + 30 s.
+func LateReplyLimit(timeout time.Duration) time.Duration { return timeout + lateExtra }
+
+// Stop makes every new request return ErrStopping (agent-api R28a item 2).
+func (c *Client) Stop() {
+	c.stopMu.Lock()
+	defer c.stopMu.Unlock()
+	c.stopped = true
+}
+
+// Wait blocks until every outstanding read has ended: its reply arrived,
+// the executor closed, or LATE_REPLY_LIMIT passed.
+func (c *Client) Wait() { c.outstanding.Wait() }
+
+// begin registers a request unless the client is stopped.
+func (c *Client) begin() bool {
+	c.stopMu.Lock()
+	defer c.stopMu.Unlock()
+	if c.stopped {
+		return false
+	}
+	c.outstanding.Add(1)
+	return true
 }
 
 // New returns a Client. A BindingKey that is not 32 bytes is refused.
@@ -135,7 +176,7 @@ func New(cfg Config) (*Client, error) {
 		c.keyID = sum[:]
 	}
 	c.timeouts.connect, c.timeouts.status = ConnectTimeout, StatusReplyTimeout
-	c.timeouts.trust, c.timeouts.execute = TrustReplyTimeout, ExecuteReplyTimeout
+	c.timeouts.trust, c.timeouts.execute, c.timeouts.lateExtra = TrustReplyTimeout, ExecuteReplyTimeout, lateExtra
 	return c, nil
 }
 
@@ -183,6 +224,9 @@ func (c *Client) ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop t
 		if ctx.Err() != nil {
 			return Reply{}, ctx.Err()
 		}
+		if errors.Is(err, ErrStopping) {
+			return Reply{}, err
+		}
 		if err == nil && !retryable(r) {
 			return r, nil
 		}
@@ -224,32 +268,73 @@ func checkLen(b []byte, limit int) error {
 }
 
 // roundTrip is one connection: R5 checks, one frame out, one reply in
-// (R7), all within timeout from connect (§7).
+// (R7). The caller waits at most timeout from connect (§7). Once the frame
+// is written the request is never abandoned (agent-api R28a): the reply is
+// read until it arrives, the executor closes or LATE_REPLY_LIMIT passes,
+// even after the caller got ErrLate or its ctx ended, and OnSent hears it.
 func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout time.Duration) (Reply, error) {
+	if !c.begin() {
+		return Reply{}, ErrStopping
+	}
+	reading := false
+	defer func() {
+		if !reading {
+			c.outstanding.Done()
+		}
+	}()
+	started := time.Now()
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return Reply{}, err
 	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	if err := conn.SetDeadline(started.Add(timeout)); err != nil {
+		_ = conn.Close()
 		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
-	if _, err := conn.Write(frame(t, payload)); err != nil {
+	_, err = conn.Write(frame(t, payload))
+	if !stop() || err != nil {
+		_ = conn.Close()
+		if err == nil {
+			err = ctx.Err()
+		}
 		return Reply{}, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
 	}
 	// From here the request is outstanding: the executor may have read it
 	// (agent-api R31), so the hook hears every outcome.
+	if err := conn.SetDeadline(started.Add(timeout + c.timeouts.lateExtra)); err != nil {
+		_ = conn.Close()
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
 	var done func(Reply, error)
 	if c.onSent != nil {
 		done = c.onSent(t)
 	}
-	r, err := c.readReply(conn, t)
-	if done != nil {
-		done(r, err)
+	type result struct {
+		r   Reply
+		err error
 	}
-	return r, err
+	ch := make(chan result, 1)
+	reading = true
+	go func() {
+		defer c.outstanding.Done()
+		r, err := c.readReply(conn, t)
+		_ = conn.Close()
+		if done != nil {
+			done(r, err)
+		}
+		ch <- result{r, err}
+	}()
+	wait := time.NewTimer(time.Until(started.Add(timeout)))
+	defer wait.Stop()
+	select {
+	case res := <-ch:
+		return res.r, res.err
+	case <-wait.C:
+		return Reply{}, ErrLate
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
 }
 
 // readReply reads and checks one reply (R15).

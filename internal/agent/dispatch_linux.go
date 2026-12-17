@@ -31,6 +31,10 @@ const (
 // acknowledged and the stream ends (R21).
 var ErrQueueFull = errors.New("agent: delivery queue full")
 
+// ErrStopped: the agent is stopping and takes no new delivery (agent-api
+// R28a item 2); it is not acknowledged.
+var ErrStopped = errors.New("agent: stopping: no new delivery")
+
 // Executor is what the dispatcher needs of the IPC client.
 type Executor interface {
 	Execute(ctx context.Context, signedEnvelope []byte) (ipc.Reply, error)
@@ -93,6 +97,7 @@ type Dispatcher struct {
 	seen      map[string]time.Time // challenge → when acted on
 	dropped   atomic.Uint64        // status requests dropped (R25, counted locally)
 	sleep     func(ctx context.Context, d time.Duration) error
+	runCtx    atomic.Pointer[context.Context] // the ctx of Run; done means stopping
 }
 
 // NewDispatcher returns a Dispatcher.
@@ -111,6 +116,9 @@ func NewDispatcher(cfg DispatchConfig) *Dispatcher {
 // or an oversize document, fully handled) and may be acknowledged;
 // ErrQueueFull means it must not be (R21, R27).
 func (d *Dispatcher) Accept(c *agentapiv1.DeliveryContent) error {
+	if ctx := d.runCtx.Load(); ctx != nil && (*ctx).Err() != nil {
+		return ErrStopped
+	}
 	switch {
 	case c.GetEnvelope() != nil:
 		return d.acceptEnvelope(c.GetEnvelope().GetSignedEnvelope())
@@ -230,6 +238,7 @@ func (d *Dispatcher) sendStatus(ctx context.Context, challenge []byte) {
 // Run forwards queued deliveries until ctx is done: one goroutine per
 // kind, so an envelope's re-sends never delay a status request.
 func (d *Dispatcher) Run(ctx context.Context) {
+	d.runCtx.Store(&ctx)
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() { defer wg.Done(); d.runEnvelopes(ctx) }()
@@ -321,7 +330,10 @@ func (d *Dispatcher) runTrust(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil && rep.Type != ipc.ReplyRefusal {
+		// A reply, or a timeout after the frame was written: the late
+		// reply is read and reported under R28a, so it is not sent again
+		// (R24).
+		if err == nil && rep.Type != ipc.ReplyRefusal || errors.Is(err, ipc.ErrLate) {
 			d.mu.Lock()
 			if bytes.Equal(d.manifest, doc) {
 				d.manifest = nil
