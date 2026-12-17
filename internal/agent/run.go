@@ -459,8 +459,8 @@ func enroll(ctx context.Context, deps Deps, d *identity.StateDir, tf identity.Tr
 	if err != nil {
 		return identity.Identity{}, fmt.Errorf("agent: executor binding: %w", err)
 	}
-	// R37: the trust check runs again before every new connection, so a
-	// removed lab marker or an expired CA stops the retries. A failure here
+	// R37: the trust check runs again before every new connection, so an
+	// expired CA stops the retries. A failure here
 	// is not a call error, so RunEnroll stops (ErrEnrollStopped).
 	send := func(ctx context.Context, req *agentapiv1.EnrollRequest) ([]byte, error) {
 		trusted, err := deps.Trust(tf.ControlPlaneCAs, deps.Now())

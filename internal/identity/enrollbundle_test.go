@@ -1,7 +1,6 @@
 package identity
 
-// Attack and failure tests for the enrollment bundle decoder (moved from
-// cmd/warden-agent-lab-install, #108)
+// Attack and failure tests for the enrollment bundle decoder (#108)
 // (agent-identity §4.1, §4.2, §4.3; executor-ipc R52). Realistic-looking
 // values (token, binding secret, CA certificates) are built at runtime,
 // never written as literals.
