@@ -44,3 +44,11 @@ func (c *Client) SetTimeouts(connect, status, trust, execute time.Duration) {
 
 // SetInterval shortens StatusInterval for Monitor.Run tests.
 func (m *Monitor) SetInterval(d time.Duration) { m.interval = d }
+
+// SetLateExtra replaces the IPC_WRITE_TIMEOUT + 30 s that LATE_REPLY_LIMIT
+// adds to a client timeout (agent-api R28a).
+func (c *Client) SetLateExtra(d time.Duration) { c.timeouts.lateExtra = d }
+
+// SetAfterWrite runs f between the request write and the cancel hook's
+// stop, to place a cancellation exactly there (R28a review).
+func (c *Client) SetAfterWrite(f func()) { c.afterWrite = f }

@@ -454,6 +454,17 @@ func (r *Relay) Counts() RelayCounts {
 	}
 }
 
+// Flush queues every held reply now, in boot and sequence order, without
+// waiting for its hold: the stop drain of agent-api R28a item 2.
+func (r *Relay) Flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.held {
+		r.held[i].until = time.Time{}
+	}
+	r.release()
+}
+
 // Run releases held replies when their hold ends, until ctx is done.
 func (r *Relay) Run(ctx context.Context) {
 	t := time.NewTicker(max(r.cfg.Hold/10, time.Millisecond))
