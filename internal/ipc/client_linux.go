@@ -123,9 +123,11 @@ type Client struct {
 	ownerUID uint32
 	peerUID  uint32
 	onDial   func(path string)
-	now      func() time.Time
-	sleep    func(ctx context.Context, d time.Duration) error
-	timeouts struct{ connect, status, trust, execute, lateExtra time.Duration }
+	// afterWrite runs between the frame write and the cancel hook's stop.
+	afterWrite func()
+	now        func() time.Time
+	sleep      func(ctx context.Context, d time.Duration) error
+	timeouts   struct{ connect, status, trust, execute, lateExtra time.Duration }
 
 	// R28a: requests whose frame was written and whose read has not ended.
 	stopMu      sync.Mutex
@@ -291,13 +293,17 @@ func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout 
 		_ = conn.Close()
 		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	fired := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)); close(fired) })
 	_, err = conn.Write(frame(t, payload))
-	if !stop() || err != nil {
+	if c.afterWrite != nil {
+		c.afterWrite()
+	}
+	if !stop() {
+		<-fired // its deadline is replaced below when the frame was written
+	}
+	if err != nil {
 		_ = conn.Close()
-		if err == nil {
-			err = ctx.Err()
-		}
 		return Reply{}, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
 	}
 	// From here the request is outstanding: the executor may have read it

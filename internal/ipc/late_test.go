@@ -352,3 +352,65 @@ func FuzzLateReplyLimit(f *testing.F) {
 		}
 	})
 }
+
+// R28a (spec and security review MEDIUM): a ctx cancelled after the whole
+// frame was written, before the cancel hook is stopped, must not abandon
+// the request: the reply is still read and reaches done once.
+func TestLateCancelBetweenWriteAndStop(t *testing.T) {
+	t.Parallel()
+	f := newFake(t, delayed(validStatusFrame(t), 200*time.Millisecond))
+	h := newHookRec()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := lateClient(t, f.dir, 2*time.Second, 2*time.Second, h)
+	c.SetAfterWrite(func() {
+		cancel()
+		time.Sleep(50 * time.Millisecond) // let the cancel hook run first
+	})
+	if _, err := c.Status(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	o := h.waitDone(t, 3*time.Second)
+	if o.err != nil || o.r.Type != 0x81 {
+		t.Fatalf("done got (%+v, %v), want the STATUS reply", o.r, o.err)
+	}
+	h.requireDoneOnce(t)
+}
+
+// R28a item 2 under -race: Stop and Wait racing new requests. Every
+// request either is refused with ErrStopping or has its read finished
+// when Wait returns.
+func TestStopWaitRace(t *testing.T) {
+	t.Parallel()
+	steps := make([]step, 0, 16)
+	for range 16 {
+		steps = append(steps, write(validStatusFrame(t)))
+	}
+	f := newFake(t, steps...)
+	h := newHookRec()
+	c := lateClient(t, f.dir, time.Second, time.Second, h)
+	var wg sync.WaitGroup
+	var refused, answered sync.Map
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.Status(context.Background(), nil)
+			if errors.Is(err, ipc.ErrStopping) {
+				refused.Store(i, true)
+			} else {
+				answered.Store(i, true)
+			}
+		}()
+	}
+	c.Stop()
+	c.Wait()
+	sentAtWait, doneAtWait := h.counts()
+	if sentAtWait != doneAtWait {
+		t.Fatalf("Wait returned with %d sent and %d done: a read is still outstanding", sentAtWait, doneAtWait)
+	}
+	wg.Wait()
+	if _, err := c.Status(context.Background(), nil); !errors.Is(err, ipc.ErrStopping) {
+		t.Fatalf("after Stop: err = %v, want ErrStopping", err)
+	}
+}
