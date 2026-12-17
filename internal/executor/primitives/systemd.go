@@ -12,20 +12,22 @@ import (
 )
 
 // ShowProperties is the one union property list of typed-action-catalog
-// §4.2.1: the resolver's six and P3's ten, fourteen in all (trim 4: every
-// systemd primitive reads its unit through this single call).
-const ShowProperties = "Id,Names,LoadState,UnitFileState,ActiveState,Type,SubState,Result,NRestarts,ExecMainStatus,ExecMainPID,ActiveEnterTimestampMonotonic,CanReload,CPUQuotaPerSecUSec"
+// §4.2.1: the resolver's eight and P3's ten, sixteen in all (trim 4: every
+// systemd primitive reads its unit through this single call; round 6
+// item 21 added ConsistsOf and BoundBy).
+const ShowProperties = "Id,Names,LoadState,UnitFileState,ActiveState,Type,ConsistsOf,BoundBy,SubState,Result,NRestarts,ExecMainStatus,ExecMainPID,ActiveEnterTimestampMonotonic,CanReload,CPUQuotaPerSecUSec"
 
 // Unit is one parsed `systemctl show` reply.
 type Unit struct {
 	ID, LoadState, UnitFileState, ActiveState, Type string
 	Names                                           []string
+	ConsistsOf, BoundBy                             []string                      // units a restart of this one also acts on (§4.2.1 step 2)
 	Status                                          *wardenv1.ServiceStatusResult // P3's ten properties (§4.8.1)
 }
 
-var errShow = errors.New("systemctl show output is not the expected 14 properties")
+var errShow = errors.New("systemctl show output is not the expected 16 properties")
 
-// ParseShow reads the reply strictly: each of the fourteen properties
+// ParseShow reads the reply strictly: each of the sixteen properties
 // exactly once, nothing else. Unknown state words are UNKNOWN, never text.
 func ParseShow(out []byte) (Unit, error) {
 	want := strings.Split(ShowProperties, ",")
@@ -58,7 +60,8 @@ func ParseShow(out []byte) (Unit, error) {
 	st.NRestarts, st.ExecMainStatus, st.ExecMainPid = uint32(n), int32(code), uint32(pid) // #nosec G115 -- parsed with bitSize 32
 	st.ActiveEnterTimestampMonotonic, st.CpuQuotaPerSecUsec = mono, quota
 	return Unit{ID: kv["Id"], LoadState: kv["LoadState"], UnitFileState: kv["UnitFileState"], ActiveState: kv["ActiveState"],
-		Type: kv["Type"], Names: strings.Fields(kv["Names"]), Status: st}, nil
+		Type: kv["Type"], Names: strings.Fields(kv["Names"]), ConsistsOf: strings.Fields(kv["ConsistsOf"]),
+		BoundBy: strings.Fields(kv["BoundBy"]), Status: st}, nil
 }
 
 // word maps a systemd state word ("bad-setting") to its enum value
@@ -121,7 +124,9 @@ func Resolve(u Unit, sc Scope) Refusal {
 	if u.LoadState != "loaded" || strings.HasPrefix(u.UnitFileState, "masked") || !unitRE.MatchString(u.ID) || strings.Contains(u.ID, "..") {
 		return TargetNotFound
 	}
-	names := append([]string{u.ID}, u.Names...)
+	// The listed units are checked by their own names and templates: their
+	// aliases are not visible without a second call (round 6 item 21).
+	names := slices.Concat([]string{u.ID}, u.Names, u.ConsistsOf, u.BoundBy)
 	for _, n := range names {
 		if Protected(n) || Protected(template(n)) {
 			return TargetProtected
