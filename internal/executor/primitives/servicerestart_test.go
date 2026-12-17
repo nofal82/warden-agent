@@ -79,12 +79,14 @@ func (n noIO) Run(context.Context, ...string) (Output, error) {
 	return Output{}, errors.New("no I/O allowed")
 }
 
-// show is a well-formed `systemctl show` answer for the 14 properties;
-// over replaces or adds values, and a value "" (with del) removes a line.
+// show is a well-formed `systemctl show` answer for the 16 properties
+// (round 6 item 21 adds ConsistsOf and BoundBy, empty by default); over
+// replaces values, and del removes lines.
 func show(over map[string]string, del ...string) []byte {
 	base := [][2]string{
 		{"Id", "nginx.service"}, {"Names", "nginx.service"}, {"LoadState", "loaded"},
 		{"UnitFileState", "enabled"}, {"ActiveState", "active"}, {"Type", "forking"},
+		{"ConsistsOf", ""}, {"BoundBy", ""},
 		{"SubState", "running"}, {"Result", "success"}, {"NRestarts", "0"},
 		{"ExecMainStatus", "0"}, {"ExecMainPID", "1234"},
 		{"ActiveEnterTimestampMonotonic", "5000000"}, {"CanReload", "yes"},
@@ -214,6 +216,15 @@ func FuzzParseShow(f *testing.F) {
 	f.Add(append(show(nil), []byte("Id=sshd.service\n")...))
 	f.Add([]byte("Id\n"))
 	f.Add(show(map[string]string{"ExecMainPID": "-1"}))
+	// Round 6 items 21 and 23: the two listed-unit properties and the
+	// quota forms.
+	f.Add(show(map[string]string{"ConsistsOf": "sshd.service", "BoundBy": "getty@tty1.service wg-quick@wg0.service"}))
+	f.Add(show(map[string]string{"ConsistsOf": "a.service\x00;reboot", "BoundBy": strings.Repeat("x.service ", 300)}))
+	f.Add(append(show(nil), []byte("ConsistsOf=sshd.service\n")...))
+	f.Add(show(nil, "BoundBy"))
+	f.Add(show(nil, "ConsistsOf", "BoundBy"))
+	f.Add(show(map[string]string{"CPUQuotaPerSecUSec": "infinityx"}))
+	f.Add(show(map[string]string{"CPUQuotaPerSecUSec": "-1s"}))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		u, err := ParseShow(b)
 		if err != nil {
@@ -224,6 +235,13 @@ func FuzzParseShow(f *testing.F) {
 		}
 		if _, err := ParseShow(b); err != nil {
 			t.Fatal("ParseShow is not deterministic")
+		}
+		// Item 21: a protected listed unit (or its template) is never allowed
+		// (step 1 may refuse it first as TARGET_NOT_FOUND).
+		for _, n := range slices.Concat(u.ConsistsOf, u.BoundBy) {
+			if (Protected(n) || Protected(template(n))) && Resolve(u, Scope{Categories: catAll}) == Allowed {
+				t.Fatalf("listed protected unit %q not refused: %q", n, b)
+			}
 		}
 	})
 }
@@ -477,15 +495,18 @@ func labLines(s string) []byte { return []byte(strings.ReplaceAll(s, " ", "\n") 
 // TestParseShowLabGolden: the 14-property show output captured on the lab
 // servers (Ubuntu 22.04 nginx; Rocky 8.10, systemd 239, httpd) parses in
 // systemd's order, with CPUQuotaPerSecUSec=infinity read as 0 (no limit).
+// Round 6 item 21 added ConsistsOf and BoundBy to the call; the captures
+// predate it, so the two lines are appended empty (systemd prints an
+// empty list as "Key=").
 func TestParseShowLabGolden(t *testing.T) {
 	cases := []struct {
 		name, out, id string
 		pid           uint32
 		mono          uint64
 	}{
-		{"lab-ubuntu nginx", "Type=forking Result=success NRestarts=0 ExecMainPID=53023 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=nginx.service Names=nginx.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=389936522242 CanReload=yes",
+		{"lab-ubuntu nginx", "Type=forking Result=success NRestarts=0 ExecMainPID=53023 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=nginx.service Names=nginx.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=389936522242 CanReload=yes ConsistsOf= BoundBy=",
 			"nginx.service", 53023, 389936522242},
-		{"lab-rocky httpd", "Type=notify Result=success NRestarts=0 ExecMainPID=785 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=httpd.service Names=httpd.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=11077646 CanReload=yes",
+		{"lab-rocky httpd", "Type=notify Result=success NRestarts=0 ExecMainPID=785 ExecMainStatus=0 CPUQuotaPerSecUSec=infinity Id=httpd.service Names=httpd.service LoadState=loaded ActiveState=active SubState=running UnitFileState=enabled ActiveEnterTimestampMonotonic=11077646 CanReload=yes ConsistsOf= BoundBy=",
 			"httpd.service", 785, 11077646},
 	}
 	for _, c := range cases {
