@@ -249,3 +249,46 @@ func TestHandBundleManifestNeverAfter(t *testing.T) {
 	}
 	assertNoDocInLog(t, buf.String(), doc)
 }
+
+// TestStartAndHandWiring: the wiring of executorHealth (security and spec
+// review). Only the reply to the STATUS at start can trigger the handoff:
+// a later reply (the monitor's Run) never does, and a failed start STATUS
+// means nothing is read or sent.
+func TestStartAndHandWiring(t *testing.T) {
+	t.Parallel()
+	none := wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED
+	recorded := wardenv1.SequenceState_SEQUENCE_STATE_RECORDED
+	cases := []struct {
+		name      string
+		replies   []wardenv1.SequenceState // delivered by Start, in order
+		ok        bool
+		wantCalls int
+	}{
+		{"start reply NONE_ACCEPTED: one handoff", []wardenv1.SequenceState{none}, true, 1},
+		{"start STATUS failed: nothing read or sent", []wardenv1.SequenceState{none}, false, 0},
+		{"start returned true with no reply: nothing", nil, true, 0},
+		{"only the first reply counts", []wardenv1.SequenceState{recorded, none}, true, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ex := &fakeInstaller{reply: installedReply(t)}
+			rd := &fakeRead{data: manifestDoc()}
+			log, _ := captureLog()
+			later := agent.StartAndHand(context.Background(), func(_ context.Context, on func(ipc.Reply)) bool {
+				for _, st := range c.replies {
+					on(statusReplySigned(t, st))
+				}
+				return c.ok
+			}, ex, rd.read, log)
+			// A later STATUS reply (Run) with NONE_ACCEPTED hands nothing.
+			later(statusReplySigned(t, none))
+			if len(ex.calls) != c.wantCalls {
+				t.Fatalf("InstallManifest calls = %d, want %d", len(ex.calls), c.wantCalls)
+			}
+			if c.wantCalls == 0 && len(rd.paths) != 0 {
+				t.Fatalf("bundle manifest read without a handoff: %v", rd.paths)
+			}
+		})
+	}
+}

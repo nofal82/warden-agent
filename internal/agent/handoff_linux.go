@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path"
+	"sync"
 
 	"github.com/nofal82/warden-agent/internal/agent/advisory"
 	"github.com/nofal82/warden-agent/internal/identity"
@@ -62,4 +63,42 @@ func handBundleManifest(ctx context.Context, start ipc.Reply, ex ManifestInstall
 	}
 	log.Info("agent: bundle manifest handed to the executor")
 	return true
+}
+
+// firstReply keeps the first STATUS reply the monitor delivers: the one to
+// the STATUS sent at start, the only one R33 acts on.
+type firstReply struct {
+	mu sync.Mutex
+	r  *ipc.Reply
+}
+
+func (f *firstReply) on(r ipc.Reply) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.r == nil {
+		f.r = &r
+	}
+}
+
+func (f *firstReply) get() *ipc.Reply {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.r
+}
+
+// startAndHand sends the STATUS at start (executor-ipc R47) and applies
+// R33 to its reply only. It runs before any control-plane connection, so
+// the handoff cannot race a manifest the control plane delivers; it is
+// bounded by one INSTALL_MANIFEST round trip (ipc.TrustReplyTimeout). If
+// the start STATUS fails, nothing is handed in this run: the control plane
+// delivers the manifest after enrollment (agent-identity R18).
+func startAndHand(ctx context.Context, start func(context.Context) bool, first *firstReply, ex ManifestInstaller,
+	read func(string, int64) ([]byte, error), log *slog.Logger) {
+	if !start(ctx) {
+		log.Warn("agent: executor unavailable at start")
+		return
+	}
+	if r := first.get(); r != nil {
+		handBundleManifest(ctx, *r, ex, read, log)
+	}
 }
