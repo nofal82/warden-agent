@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -145,6 +146,10 @@ type StatusHint struct {
 	ResultSequence  uint64
 	RecoveryPending bool
 	RecoveryID      []byte
+	// ManifestNoneAccepted: the executor reports the manifest as "none
+	// accepted" (action-envelope R34a), the condition of the bundle
+	// manifest handoff (signing-and-updates R33).
+	ManifestNoneAccepted bool
 }
 
 // DecodeStatus decodes body, the bytes of an ExecutorStatusBody, with the
@@ -171,6 +176,9 @@ func DecodeStatus(body []byte) (h StatusHint, ok bool) {
 		ResultSequence:  s.GetResultSequence(),
 		RecoveryPending: s.GetRecoveryPending(),
 		RecoveryID:      bytes.Clone(s.GetRecoveryId()),
+		ManifestNoneAccepted: slices.ContainsFunc(s.GetInstalled(), func(d *wardenv1.InstalledDocument) bool {
+			return d.GetKind() == wardenv1.TrustKind_TRUST_KIND_MANIFEST && d.GetSequenceState() == wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED
+		}),
 	}, true
 }
 

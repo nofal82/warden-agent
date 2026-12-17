@@ -258,9 +258,16 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 		log.Error("agent: executor client", "error", err.Error())
 		return ExecutorLink{}
 	}
-	m := ipc.NewMonitor(c, outboxFull, nil)
+	var start *ipc.Reply // the reply to the STATUS at start only (R33)
+	m := ipc.NewMonitor(c, outboxFull, func(r ipc.Reply) {
+		if start == nil {
+			start = &r
+		}
+	})
 	if !m.Start(ctx) {
 		log.Warn("agent: executor unavailable at start")
+	} else if start != nil {
+		handBundleManifest(ctx, *start, c, identity.ReadRootFile, log)
 	}
 	go m.Run(ctx)
 	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops)}
