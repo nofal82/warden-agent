@@ -268,8 +268,18 @@ func FuzzDecodeStatus(f *testing.F) {
 	f.Add(marshal(f, statusBody(func(s *wardenv1.ExecutorStatusBody) { s.BootId = nil })))
 	f.Add(marshal(f, statusBody(func(s *wardenv1.ExecutorStatusBody) { s.RootKeyFingerprint = nil })))
 	f.Add([]byte{})
+	// Issue #109, R33: manifest states.
+	f.Add(marshal(f, statusBody(withManifest(wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED))))
+	f.Add(marshal(f, statusBody(withManifest(wardenv1.SequenceState_SEQUENCE_STATE_RECORDED))))
+	f.Add(marshal(f, statusBody(withManifest(wardenv1.SequenceState_SEQUENCE_STATE_UNSPECIFIED))))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		h, ok := advisory.DecodeStatus(b)
+		if h.ManifestNoneAccepted && !manifestNoneAcceptedIn(b) {
+			t.Fatal("ManifestNoneAccepted without a MANIFEST entry in NONE_ACCEPTED")
+		}
+		if !ok && h.ManifestNoneAccepted {
+			t.Fatal("ManifestNoneAccepted on a refused body")
+		}
 		if ok && len(h.BootID) != 16 {
 			t.Fatalf("ok with a %d-byte boot_id", len(h.BootID))
 		}
@@ -277,4 +287,20 @@ func FuzzDecodeStatus(f *testing.F) {
 			t.Fatalf("ok with %d bytes", len(b))
 		}
 	})
+}
+
+// manifestNoneAcceptedIn decodes b independently of the code under test
+// and reports whether installed holds a MANIFEST entry in NONE_ACCEPTED.
+func manifestNoneAcceptedIn(b []byte) bool {
+	var s wardenv1.ExecutorStatusBody
+	if proto.Unmarshal(b, &s) != nil {
+		return false
+	}
+	for _, d := range s.GetInstalled() {
+		if d.GetKind() == wardenv1.TrustKind_TRUST_KIND_MANIFEST &&
+			d.GetSequenceState() == wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED {
+			return true
+		}
+	}
+	return false
 }
