@@ -1,10 +1,11 @@
 package main
 
-// Decision 0013, "Two independent switches" and "Guards that fail closed":
-// the default agent binary must not contain the lab trust path, so a build
-// flag typo or a copied marker file can never turn it on. Two proofs:
-//   - static: no package reachable from cmd/warden-agent is a lab package,
-//     and no reachable source file names the marker path or content;
+// Decision 0013, "Sunset": the M1 lab trust path was deleted in M2
+// (#108), and these tests prove it stays gone. Three proofs:
+//   - repository: no file in the repository names the marker path, the
+//     marker content or the lab package path;
+//   - static: no package reachable from any command under cmd/ is a lab
+//     package, and no reachable source file names the marker path or content;
 //   - binary: this test binary contains none of the lab strings. A test
 //     binary's entry point is the generated test main, so the linker would
 //     drop this package's main and everything only it reaches; the test
@@ -66,6 +67,73 @@ func repoRoot(t *testing.T) (string, string) {
 	}
 }
 
+// skipDir reports the directories the repository walk leaves out: git
+// metadata, local worktrees and the build output directories of .gitignore.
+func skipDir(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return true
+	}
+	switch filepath.ToSlash(rel) {
+	case ".git", ".claude/worktrees", "bin", "dist", "vendor", "secrets":
+		return true
+	}
+	return false
+}
+
+// skipFile reports ignored build output (.gitignore) and files that may
+// hold secrets, which this test never reads.
+func skipFile(name string) bool {
+	for _, suf := range []string{".out", ".test", ".html", ".pem", ".key", ".p12", ".pfx"} {
+		if strings.HasSuffix(name, suf) {
+			return true
+		}
+	}
+	return name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasPrefix(name, "id_rsa") || strings.HasPrefix(name, "id_ed25519")
+}
+
+func TestRepositoryHasNoLabPath(t *testing.T) {
+	t.Parallel()
+	root, mod := repoRoot(t)
+	needles := [][]byte{[]byte(reversed(revMarkerPath)), []byte(reversed(revMarkerContent)), []byte(mod + reversed(revLabPkg))}
+	files := 0
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if skipDir(root, p) {
+				return filepath.SkipDir
+			}
+			if strings.Contains(strings.ToLower(d.Name()), "lab") {
+				t.Errorf("lab directory %s is back", p)
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || skipFile(d.Name()) {
+			return nil
+		}
+		src, err := os.ReadFile(p) // #nosec G304 -- regular file under the repo root
+		if err != nil {
+			return err
+		}
+		files++
+		for _, n := range needles {
+			if bytes.Contains(src, n) {
+				t.Errorf("%s names a lab path string", p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The walk must actually read the repository, or it proves nothing.
+	if files < 100 {
+		t.Fatalf("walk read only %d files", files)
+	}
+}
+
 func TestNoLabPackageReachable(t *testing.T) {
 	t.Parallel()
 	root, mod := repoRoot(t)
@@ -78,7 +146,7 @@ func TestNoLabPackageReachable(t *testing.T) {
 		}
 		seen[rel] = true
 		if strings.Contains(strings.ToLower(rel), "lab") {
-			t.Errorf("cmd/warden-agent reaches lab package %s/%s", mod, rel)
+			t.Errorf("a command reaches lab package %s/%s", mod, rel)
 		}
 		dir := filepath.Join(root, filepath.FromSlash(rel))
 		pkg, err := build.ImportDir(dir, 0)
@@ -102,7 +170,18 @@ func TestNoLabPackageReachable(t *testing.T) {
 			}
 		}
 	}
-	visit("cmd/warden-agent")
+	cmds, err := os.ReadDir(filepath.Join(root, "cmd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cmds {
+		if c.IsDir() {
+			visit("cmd/" + c.Name())
+		}
+	}
+	if !seen["cmd/warden-admin"] || !seen["cmd/warden-executor"] {
+		t.Fatalf("walk did not start from every command: %v", seen)
+	}
 	// The walk must actually follow imports, or it proves nothing.
 	if !seen["internal/agent"] || !seen["internal/identity"] {
 		t.Fatalf("walk did not reach internal/agent and internal/identity: %v", seen)
