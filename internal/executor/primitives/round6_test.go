@@ -168,7 +168,9 @@ func TestResolveListedUnits(t *testing.T) {
 		{"protected unit in BoundBy", listed(ng, "", "dbus.service"), web, TargetProtected},
 		{"template-only match in ConsistsOf (wg-quick@.service)", listed(ng, "wg-quick@wg0.service", ""), web, TargetProtected},
 		{"template-only match in BoundBy (ifup@.service)", listed(ng, "", "ifup@eth0.service"), web, TargetProtected},
-		{"alias form on the list (sshd.service) listed for nginx", listed(ng, "", "sshd.service"), web, TargetProtected},
+		{"base-list name (sshd.service) in BoundBy", listed(ng, "", "sshd.service"), web, TargetProtected},
+		{"glob entry (systemd-logind.service) in BoundBy", listed(ng, "", "systemd-logind.service"), web, TargetProtected},
+		{"glob instance (user@1000.service) in ConsistsOf", listed(ng, "user@1000.service", ""), web, TargetProtected},
 		{"one protected among several", listed(ng, "nginx-helper.service docker.service app.socket", "multi-user.target"), web, TargetProtected},
 		{"harmless listed units are allowed", listed(ng, "nginx-helper.service", "multi-user.target nginx.socket"), web, Allowed},
 		{"protected listed unit before TARGET_NOT_ALLOWED", listed(ng, "getty@tty1.service", ""), Scope{Categories: catDB}, TargetProtected},
@@ -234,14 +236,32 @@ func TestServiceRestartRefusalCarried(t *testing.T) {
 
 // --- item 22: the after-status read fails after restart exit 0 ---
 
+// canary marks show output that must never reach a log record.
+const canary = "FAKE-CANARY-123"
+
+// TestResolveListedWhitespace: a protected unit after harmless entries,
+// separated by tabs and double spaces, is still found once parsed.
+func TestResolveListedWhitespace(t *testing.T) {
+	u, err := ParseShow(show(map[string]string{"BoundBy": "multi-user.target\tnginx.socket  user@1000.service"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(u.BoundBy, []string{"multi-user.target", "nginx.socket", "user@1000.service"}) {
+		t.Fatalf("BoundBy %q", u.BoundBy)
+	}
+	if got := Resolve(u, Scope{Categories: catWeb}); got != TargetProtected {
+		t.Fatalf("Resolve = %v, want TARGET_PROTECTED", got)
+	}
+}
+
 func TestServiceRestartAfterReadFails(t *testing.T) {
 	cases := []struct {
 		name  string
 		after reply
 	}{
 		{"show not started", reply{err: errors.New("fake systemctl: not started")}},
-		{"show exits 1", reply{out: Output{Exit: 1}}},
-		{"show output unparsable (old 14 properties)", reply{out: Output{Stdout: old14()}}},
+		{"show exits 1", reply{out: Output{Exit: 1, Stdout: []byte(canary + "\n")}}},
+		{"show output unparsable (old 14 properties)", reply{out: Output{Stdout: append(old14(), canary+"\n"...)}}},
 		{"show output truncated", reply{out: Output{Stdout: show(nil), Truncated: true}}},
 	}
 	for _, c := range cases {
@@ -263,6 +283,12 @@ func TestServiceRestartAfterReadFails(t *testing.T) {
 			}
 			if !logged {
 				t.Fatalf("no WARN record mentioning the failed after read: %v", logs())
+			}
+			// §4.2.1: the show output is never logged.
+			for _, l := range logs() {
+				if strings.Contains(l.msg+l.text, canary) {
+					t.Fatalf("show output reached the log: %v", l)
+				}
 			}
 		})
 	}

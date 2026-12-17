@@ -236,6 +236,13 @@ func FuzzParseShow(f *testing.F) {
 		if _, err := ParseShow(b); err != nil {
 			t.Fatal("ParseShow is not deterministic")
 		}
+		// Item 21: a protected listed unit (or its template) is never allowed
+		// (step 1 may refuse it first as TARGET_NOT_FOUND).
+		for _, n := range slices.Concat(u.ConsistsOf, u.BoundBy) {
+			if (Protected(n) || Protected(template(n))) && Resolve(u, Scope{Categories: catAll}) == Allowed {
+				t.Fatalf("listed protected unit %q not refused: %q", n, b)
+			}
+		}
 	})
 }
 
