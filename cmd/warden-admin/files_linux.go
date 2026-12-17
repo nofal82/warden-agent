@@ -34,6 +34,9 @@ type env struct {
 	// phase B entry (file or directory) is durable, with its path relative
 	// to root; an error stops phase B there.
 	afterWrite func(rel string) error
+	// setxattr is unix.Fsetxattr in production (nil); tests inject
+	// failures to prove the R1 ACL rollback.
+	setxattr func(fd int, attr string, data []byte, flags int) error
 }
 
 // maxEnrollBundleBytes is agent-identity §4.3's 64 KiB.

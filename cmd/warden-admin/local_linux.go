@@ -40,10 +40,11 @@ const (
 // R34b).
 type dirs struct {
 	bundleDir, etc, systemd, usrLocal, sbin, varLib, agent, outbox int
+	logDir, logFile                                                int // R1: /var/log/nginx and its error.log (-1 when absent)
 }
 
 func (d *dirs) close() {
-	for _, fd := range []int{d.bundleDir, d.etc, d.systemd, d.usrLocal, d.sbin, d.varLib, d.agent, d.outbox} {
+	for _, fd := range []int{d.bundleDir, d.etc, d.systemd, d.usrLocal, d.sbin, d.varLib, d.agent, d.outbox, d.logDir, d.logFile} {
 		closeFD(fd)
 	}
 }
@@ -62,7 +63,7 @@ type installState struct {
 }
 
 func newInstallState() *installState {
-	return &installState{fd: dirs{-1, -1, -1, -1, -1, -1, -1, -1}}
+	return &installState{fd: dirs{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}}
 }
 
 // rootSteps are §5.2 step 1, printed after a successful install (R27).
@@ -101,7 +102,7 @@ func install(e env, args []string, stdout, stderr io.Writer) error {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "warden-admin install: %v\n", err)
-		_, _ = fmt.Fprintln(stderr, "No unit was written unless all files were. The enrollment bundle is still in place and holds a live token (R27); remove what phase B wrote with the partial cleanup of agent-packaging §5.4a, then install again with a new bundle.")
+		_, _ = fmt.Fprintln(stderr, "No unit was written unless all files were. The enrollment bundle is still in place and holds a live token (R27); remove what phase B wrote, including the R1 ACL entries on /var/log/nginx, with the partial cleanup of agent-packaging §5.4a, then install again with a new bundle.")
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "warden-admin install: installed.\nResult key fingerprint: %s\n%s", fp, rootSteps)
@@ -142,7 +143,11 @@ func phaseA(e env, args []string, s *installState) error {
 	}
 	// Step 6: no previous installation (R19), through the same
 	// descriptors phase B writes through.
-	return checkNoPreviousInstall(s)
+	if err := checkNoPreviousInstall(s); err != nil {
+		return err
+	}
+	// R1: the log directory the agent is granted read on.
+	return checkLogACL(e, s)
 }
 
 // readAccountFiles reads the three R3 files from e.root/etc.
