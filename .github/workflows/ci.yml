@@ -155,3 +155,20 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/warden-executor" ./cmd/warden-executor
           if go tool nm "$RUNNER_TEMP/warden-executor" | grep -q 'rootfile\.ForTest'; then echo "test hook linked into the release executor"; exit 1; fi
           echo "no test hook"
+      - name: No lab trust path in any release binary (decision 0013 Sunset)
+        if: steps.pkgs.outputs.present == 'true'
+        env:
+          GOFLAGS: ''
+          CGO_ENABLED: '0'
+        run: |
+          # Needles reversed so this file does not name them (nolab_test.go scans the repository).
+          mod=$(go list -m)
+          go build -trimpath -o "$RUNNER_TEMP/rel/" ./cmd/...
+          fail=0
+          for bin in "$RUNNER_TEMP"/rel/*; do
+            for n in "$(printf '%s' 'tsurt-bal' | rev)" "$mod$(printf '%s' 'tsurtbal/tnega/lanretni/' | rev)"; do
+              if grep -qaF -- "$n" "$bin"; then echo "$(basename "$bin") contains a lab string"; fail=1; fi
+            done
+          done
+          ls "$RUNNER_TEMP"/rel/warden-agent "$RUNNER_TEMP"/rel/warden-executor "$RUNNER_TEMP"/rel/warden-admin >/dev/null
+          exit $fail
