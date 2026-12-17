@@ -293,3 +293,43 @@ func TestServiceRestartAfterReadFails(t *testing.T) {
 		})
 	}
 }
+
+// TestParseShowGolden239: the 16-property output of the executor's exact
+// command, captured by hand on Rocky 8 (systemd 239) for sshd.service
+// (Nofal, 2026-12-17), one line per property in the order printed. It
+// shows that systemd 239 prints an empty list as "BoundBy=" and lists a
+// non-service unit in ConsistsOf. sshd.service is protected by its own
+// name, so the capture must parse and then be refused.
+func TestParseShowGolden239(t *testing.T) {
+	out := []byte("Type=notify\nResult=success\nNRestarts=0\nExecMainPID=963\nExecMainStatus=0\nCPUQuotaPerSecUSec=infinity\n" +
+		"Id=sshd.service\nNames=sshd.service\nBoundBy=\nConsistsOf=sshd-keygen.target\nLoadState=loaded\nActiveState=active\n" +
+		"SubState=running\nUnitFileState=enabled\nActiveEnterTimestampMonotonic=17277483\nCanReload=yes\n")
+	u, err := ParseShow(out)
+	if err != nil {
+		t.Fatalf("ParseShow: %v", err)
+	}
+	s := u.Status
+	if u.ID != "sshd.service" || !slices.Equal(u.Names, []string{"sshd.service"}) || len(u.BoundBy) != 0 ||
+		!slices.Equal(u.ConsistsOf, []string{"sshd-keygen.target"}) || u.Type != "notify" ||
+		s.GetExecMainPid() != 963 || s.GetActiveEnterTimestampMonotonic() != 17277483 || s.GetCpuQuotaPerSecUsec() != 0 ||
+		s.GetSubState() != wardenv1.ServiceSubState_SERVICE_SUB_STATE_RUNNING || !s.GetCanReload() {
+		t.Fatalf("parsed %+v / %v", u, s)
+	}
+	if got := Resolve(u, Scope{Categories: catAll, AdminListed: []string{"sshd.service"}}); got != TargetProtected {
+		t.Fatalf("Resolve = %v, want TARGET_PROTECTED", got)
+	}
+}
+
+// TestSSHRefusedByOwnName: on Ubuntu 24.04 (systemd 255) the real unit is
+// ssh.service and sshd.service may not exist, so ssh.service must be
+// refused by its own canonical name, with no sshd alias in Names, even
+// under ALL and the admin list. It is also refused when listed.
+func TestSSHRefusedByOwnName(t *testing.T) {
+	sc := Scope{Categories: catAll, AdminListed: []string{"ssh.service"}}
+	if got := Resolve(unit("ssh.service", "active", "notify"), sc); got != TargetProtected {
+		t.Fatalf("ssh.service alone: Resolve = %v, want TARGET_PROTECTED", got)
+	}
+	if got := Resolve(listed(unit("nginx.service", "active", "forking"), "", "ssh.service"), Scope{Categories: catWeb}); got != TargetProtected {
+		t.Fatalf("ssh.service in BoundBy: Resolve = %v, want TARGET_PROTECTED", got)
+	}
+}
