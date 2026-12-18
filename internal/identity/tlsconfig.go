@@ -24,7 +24,8 @@ const MaxTrustedControlPlaneCAs = 2
 // Go's verification (tls.Config.Time) and the VerifyConnection
 // re-verification, so one clock decides; nil means time.Now.
 //
-// The configuration: TLS 1.3 only; RootCAs holds only trustedCAs, never
+// The configuration: TLS 1.3 only; the hybrid X25519MLKEM768 key
+// exchange only; RootCAs holds only trustedCAs, never
 // the system roots; ServerName is serverName; ClientSessionCache is nil;
 // certificate verification is never switched off. Its VerifyConnection (which runs after Go's
 // own verification) checks: exactly one presented peer certificate;
@@ -55,8 +56,12 @@ func ClientTLSConfig(trustedCAs []*x509.Certificate, serverName string, client *
 	}
 	v := peerVerifier{roots: pool, cas: cas, serverName: serverName, now: now}
 	cfg := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		MaxVersion:         tls.VersionTLS13,
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		// Hybrid post-quantum key exchange only (Go reviewer round 6,
+		// item 26; decision 0014): an endpoint without X25519MLKEM768 is
+		// refused, never answered with a classical-only key exchange.
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768},
 		RootCAs:            pool,
 		ServerName:         serverName,
 		ClientSessionCache: nil, // R24: every connection is a full handshake
