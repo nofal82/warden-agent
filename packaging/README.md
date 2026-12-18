@@ -25,7 +25,9 @@ TLS-terminating proxy or load balancer in between would break mutual TLS
 supported; a TCP pass-through is fine. The agent offers only the hybrid
 post-quantum key exchange `X25519MLKEM768` (Go reviewer round 6, item 26)
 and refuses an endpoint that does not support it, so the control plane
-must support it; Go 1.24 and later does by default.
+must support it; Go 1.24 and later does by default, unless the control
+plane sets `GODEBUG=tlsmlkem=0` or a classical-only curve list, which it
+must not.
 
 ## Before the installer (root, §5.2 step 0)
 

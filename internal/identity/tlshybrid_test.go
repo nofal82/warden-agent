@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestHandshakeHybridGroup(t *testing.T) {
 				return nil, nil
 			}
 			cfg := mustClientTLS(t, []*x509.Certificate{ca.cert}, testServerName, nil, nil)
-			state, cerr, _ := tlsPair(t, cfg, scfg)
+			state, cerr, serr := tlsPair(t, cfg, scfg)
 			mu.Lock()
 			got := offered
 			mu.Unlock()
@@ -66,6 +67,10 @@ func TestHandshakeHybridGroup(t *testing.T) {
 				if cerr == nil {
 					t.Fatalf("handshake succeeded with %v: a classical-only endpoint must be refused", state.CurveID)
 				}
+				// Refused for the key exchange, not for anything else.
+				if serr == nil || !strings.Contains(serr.Error(), "no key exchanges supported by both client and server") {
+					t.Fatalf("server error %v, want the no-shared-group refusal", serr)
+				}
 				return
 			}
 			if cerr != nil {
@@ -75,5 +80,25 @@ func TestHandshakeHybridGroup(t *testing.T) {
 				t.Fatalf("negotiated %v, want X25519MLKEM768", state.CurveID)
 			}
 		})
+	}
+}
+
+// TestHybridPinSurvivesGODEBUG: the explicit preference list holds even
+// with GODEBUG=tlsmlkem=0, which only edits Go's default list (security
+// review LOW). Not parallel: it changes the process environment.
+func TestHybridPinSurvivesGODEBUG(t *testing.T) {
+	t.Setenv("GODEBUG", "tlsmlkem=0")
+	now := time.Now()
+	ca := newCA(t, "cp CA", now)
+	srv := issueServer(t, ca, testServerName, now, nil)
+	scfg := serverTLS(srv.chain, srv.key, 0)
+	scfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
+	cfg := mustClientTLS(t, []*x509.Certificate{ca.cert}, testServerName, nil, nil)
+	state, cerr, serr := tlsPair(t, cfg, scfg)
+	if cerr != nil || serr != nil {
+		t.Fatalf("handshake refused under tlsmlkem=0: client %v, server %v", cerr, serr)
+	}
+	if state.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("negotiated %v under tlsmlkem=0, want X25519MLKEM768", state.CurveID)
 	}
 }
