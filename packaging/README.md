@@ -17,6 +17,16 @@ sockets (R11). The installer (`warden-admin install`) writes these units to
 `/etc/systemd/system/` (root, `0644`) as its last step; it never runs
 `systemctl` (R18).
 
+## Network path to the control plane
+
+The agent's mutual TLS MUST terminate at the control plane itself. A
+TLS-terminating proxy or load balancer in between would break mutual TLS
+(the agent's client certificate would end at the proxy) and is not
+supported; a TCP pass-through is fine. The agent offers only the hybrid
+post-quantum key exchange `X25519MLKEM768` (Go reviewer round 6, item 26)
+and refuses an endpoint that does not support it, so the control plane
+must support it; Go 1.24 and later does by default.
+
 ## Before the installer (root, §5.2 step 0)
 
 The installer checks these steps and never performs them (R3, R30). Run
