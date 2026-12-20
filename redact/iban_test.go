@@ -74,7 +74,8 @@ func otherDetectorsFree(v string) bool {
 			continue
 		}
 		for _, f := range forms {
-			if spans, _ := d.find("iban " + f + " ok."); len(spans) > 0 {
+			// A detector error counts as a hit: such a draw is never used.
+			if spans, err := d.find("iban " + f + " ok."); err != nil || len(spans) > 0 {
 				return false
 			}
 		}
@@ -574,6 +575,19 @@ func TestIBANBufferHoldsMax(t *testing.T) {
 // starting 784 is an Emirates ID by chance; stableIBAN must refuse it, so
 // TestIBANEveryCountry never depends on the draw.
 func TestStableIBANRefusesChanceEmiratesID(t *testing.T) {
+	// stableIBAN itself: a builder that offers an Emirates-ID draw first,
+	// then ordinary ones, must never be answered with one of the former.
+	calls := 0
+	got := stableIBAN(func() string {
+		calls++
+		if calls%2 == 1 && calls < 40 {
+			return makeIBAN("MA", "1"+randDigits(8)+"784"+randDigits(12))
+		}
+		return maIBAN()
+	})
+	if strings.HasPrefix(got[13:], "784") {
+		t.Fatalf("stableIBAN returned a draw whose mixed grouping holds an Emirates ID")
+	}
 	for range 20 {
 		v := makeIBAN("MA", "1"+randDigits(8)+"784"+randDigits(12))
 		if !strings.HasPrefix(ibanMixed(v)[strings.LastIndexByte(ibanMixed(v), ' ')+1:], "784") {
