@@ -1,0 +1,12 @@
+// path: internal/executor/primitives/ta.go
+// want: the exec Cmd type is named
+package primitives
+
+import "os/exec"
+
+type C = exec.Cmd
+
+func f() error {
+	c := C{Path: "/bin/sh", Args: []string{"sh", "-c", "id"}}
+	return c.Run()
+}

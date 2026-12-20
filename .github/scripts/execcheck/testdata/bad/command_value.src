@@ -1,0 +1,10 @@
+// path: internal/executor/primitives/cv.go
+// want: exec.Command used as a value
+package primitives
+
+import "os/exec"
+
+func f() ([]byte, error) {
+	run := exec.Command
+	return run("/bin/sh", "-c", "id").Output()
+}

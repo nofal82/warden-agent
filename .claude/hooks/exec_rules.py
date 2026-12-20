@@ -8,6 +8,8 @@ Used by .claude/hooks/guard_code.py (Edit/Write hook) and by
     across lines too), fmt.Sprintf pieces ("os/%s", "exec" or "%s/%s",
     "os", "exec"), and byte or rune slices ([]byte{'o', 's', ...} or
     []byte{111, 115, ...});
+  * exec.Command / exec.CommandContext used as a value (not followed by
+    a call), and any mention of exec.Cmd (round 6 item 24, fix 2);
   * an exec.Command / exec.CommandContext program argument that is a
     literal or is built at run time (concatenation, Sprintf, string(...),
     a byte or rune slice, strings./path./filepath. helpers), and any "+"
@@ -28,6 +30,9 @@ _SLICE = re.compile(r"\[\](?:byte|rune|uint8|int32)\s*\{([^{}]*)\}")
 _VERB = re.compile(r"%[-+# 0-9.*]*[a-zA-Z%]")
 _ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 _EXEC_CALL = re.compile(r"\bexec\.(Command|CommandContext)\s*\(")
+# Round 6 item 24, fix 2: exec.Command(Context) as a value, and exec.Cmd.
+_EXEC_VALUE = re.compile(r"\bexec\.(Command|CommandContext)\b(?!\s*\()")
+_EXEC_CMD = re.compile(r"\bexec\.Cmd\b")
 _BUILT = re.compile(r"\+|\bfmt\.Sprint|\bstring\s*\(|\[\](byte|rune|uint8|int32)|\bstrings\.|\bpath\.|\bfilepath\.|\bbytes\.")
 
 
@@ -192,4 +197,8 @@ def exec_program_problems(text: str):
             out.append((line, "exec program is built at run time"))
         elif "+" in _LIT.sub('""', args):
             out.append((line, "concatenation inside an exec call"))
+    for m in _EXEC_VALUE.finditer(text):
+        out.append((text.count("\n", 0, m.start()) + 1, f"exec.{m.group(1)} used as a value, not called directly"))
+    for m in _EXEC_CMD.finditer(text):
+        out.append((text.count("\n", 0, m.start()) + 1, "exec.Cmd is named; nothing may build or hold one by its type"))
     return out

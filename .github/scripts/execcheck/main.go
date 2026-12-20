@@ -5,15 +5,17 @@
 // check reads the syntax tree so a program cannot be smuggled past them.
 // It fails when:
 //
-//   - exec.Command or exec.CommandContext (whatever the import is named)
-//     is called with a program that is not an allow-listed package-level
+//   - the exec package's Command or CommandContext (whatever the import
+//     is named) is called with a program that is not an allow-listed package-level
 //     constant of internal/executor/primitives, or the Path field of the
 //     Binary receiver in that package's own method;
 //   - any argument of such a call contains a + (concatenation);
 //   - a non-test Binary{...} literal sets Path to anything but an
 //     allow-listed constant, or is positional, or contains a +;
-//   - exec.Cmd is built as a literal, or a .Path field is assigned in
-//     non-test primitives code;
+//   - Command or CommandContext is used other than as the function of a
+//     direct call (a value, an alias), the exec package's Cmd type is
+//     named anywhere (literal, alias, variable, parameter or result type), or a
+//     .Path field is assigned in non-test primitives code;
 //   - the exec package is imported outside internal/executor/primitives,
 //     or dot-imported anywhere;
 //   - an allow-listed constant is missing, not a plain string literal, or
@@ -238,16 +240,25 @@ func (c *checker) checkFile(rel string, f *ast.File) {
 			recv = fd.Recv.List[0].Names[0].Name
 		}
 		local := localNames(decl)
+		called := directCalls(decl)
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				// Round 6 item 24, fix 2: Command(Context) only as a direct
+				// call (never a value, so the program check always sees the
+				// call), and the Cmd type never named at all. (Comments here
+				// avoid the dotted names: the text rules would match them.)
+				if execName != "" && isSel(n, execName, "Command", "CommandContext") && !called[n] {
+					c.addAt(n.Pos(), "exec."+n.Sel.Name+" used as a value; call it directly with an allow-listed constant")
+				}
+				if execName != "" && isSel(n, execName, "Cmd") {
+					c.addAt(n.Pos(), "the exec Cmd type is named; nothing may build or hold one by its type")
+				}
 			case *ast.CallExpr:
 				if execName != "" && isSel(n.Fun, execName, "Command", "CommandContext") {
 					c.checkExecCall(n, recv, rel, local)
 				}
 			case *ast.CompositeLit:
-				if execName != "" && isSel(n.Type, execName, "Cmd") {
-					c.addAt(n.Pos(), "exec.Cmd built as a literal; use exec.Command with an allow-listed constant")
-				}
 				if isTest(rel) {
 					return true
 				}
@@ -396,6 +407,21 @@ func localNames(decl ast.Decl) map[string]bool {
 		return true
 	})
 	return names
+}
+
+// directCalls is every selector that is the function of a call
+// expression in decl, as written (no parentheses or conversions between).
+func directCalls(decl ast.Decl) map[*ast.SelectorExpr]bool {
+	called := map[*ast.SelectorExpr]bool{}
+	ast.Inspect(decl, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if se, ok := call.Fun.(*ast.SelectorExpr); ok {
+				called[se] = true
+			}
+		}
+		return true
+	})
+	return called
 }
 
 func hasConcat(nodes []ast.Expr) bool {

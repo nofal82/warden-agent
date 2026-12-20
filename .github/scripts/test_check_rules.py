@@ -37,6 +37,13 @@ FRAGMENTS = [
     ("program by filepath.Join", "func f() { exec.Command(filepath.Join(dir, name)) }"),
     ("program by strings.Join", "func f() { exec.Command(strings.Join(parts, " + Q + Q + ")) }"),
     ("concatenated argument", "func f() { exec.Command(SystemctlPath, " + Q + "re" + Q + " + verb) }"),
+    # Round 6 item 24, fix 2: used as a value, and the Cmd type.
+    ("Command as a value", "func f() { run := exec.Command; run(" + Q + "/bin/sh" + Q + ").Output() }"),
+    ("CommandContext as a value", "var start = exec.CommandContext"),
+    ("Command in parentheses", "func f() { (exec.Command)(SystemctlPath) }"),
+    ("Cmd type alias", "type C = exec.Cmd"),
+    ("Cmd literal", "var c = &exec.Cmd{Path: p}"),
+    ("Cmd parameter", "func f(c *exec.Cmd) error { return c.Run() }"),
 ]
 CLEAN = [
     ("chaos then exec failed", "func f() { fmt.Println(" + Q + "chaos" + Q + ", " + Q + "exec failed" + Q + ") }"),

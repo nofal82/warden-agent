@@ -1,5 +1,5 @@
 // path: internal/executor/primitives/cmd.go
-// want: exec.Cmd built as a literal
+// want: the exec Cmd type is named
 package primitives
 
 import "os/exec"

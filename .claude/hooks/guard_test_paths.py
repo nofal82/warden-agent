@@ -15,8 +15,13 @@ from a subagent. For agent_type "attack-test-writer" this hook allows:
     out of these paths.
   Bash
     * only read-only commands and the test commands it needs (make test,
-      go test, go vet, gofmt -l/-d, git status/diff/log/show, git add of
-      test paths); no redirection, command substitution or tee.
+      go test/vet/list/env/version with allow-listed flags, gofmt -l/-d,
+      git status/diff/log/show, git add of test paths); no redirection,
+      command substitution, tee, background &, or environment prefix but
+      a validated GOFLAGS=-tags=... (Go reviewer round 6 item 24, fix 1).
+
+Paths are handled as / paths: on Windows the allowed-path cases do not
+match, so the guard fails closed there (Linux is the target).
 
 Every other tool call, and every call from other agents, is left to the
 other hooks. Exit 2 blocks, with the reason on stderr.
@@ -80,10 +85,72 @@ def check_file(tool_input: dict, project: str) -> None:
                   ".claude/, .github/ or policy.json.")
 
 
+# Go flags this agent may pass (allow-list, Go reviewer round 6 item 24,
+# fix 1). Value flags take "-f=v" or "-f v". Everything else is refused,
+# in particular -exec, -toolexec, -vettool, -o, -c, every -*profile,
+# -trace, -outputdir, -ldflags, -gcflags, -modfile, -C and -args.
+GO_TEST_BOOL = {"v", "race", "short", "failfast", "json", "cover", "benchmem"}
+GO_TEST_VALUE = {"run", "skip", "count", "timeout", "fuzz", "fuzztime", "fuzzminimizetime",
+                 "parallel", "cpu", "covermode", "coverpkg", "tags", "bench", "benchtime", "shuffle", "list"}
+GO_FLAGS = {
+    "test": (GO_TEST_BOOL, GO_TEST_VALUE),
+    "vet": (set(), {"tags"}),
+    "list": ({"json", "m", "deps", "test", "e"}, {"tags", "f"}),
+    "env": ({"json"}, set()),
+    "version": (set(), set()),
+}
+TAGS = re.compile(r"^[A-Za-z0-9_.,]+$")
+GOFLAGS_ENV = re.compile(r"^GOFLAGS=-tags=[A-Za-z0-9_.,]+$")
+
+
 def segments(cmd: str):
-    for seg in re.split(r"&&|\|\||;|\||\n", cmd):
-        if seg.strip():
-            yield seg.strip()
+    """argv of every command in cmd. Quotes are honoured; every shell
+    operator (&&, ||, ;, |, a single &, parentheses) and every line break
+    separates commands. "2>&1"-style duplications are removed first, so
+    their & is not read as a separator."""
+    for line in re.sub(r"[0-9]?>&[0-9]", "", cmd).split("\n"):
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        try:
+            tokens = list(lex)
+        except ValueError:
+            block("unparsable command.")
+        argv = []
+        for t in tokens:
+            if t and set(t) <= set("&|;()<>"):
+                yield argv
+                argv = []
+            else:
+                argv.append(t)
+        yield argv
+
+
+def check_go(args: list) -> None:
+    if not args or args[0] not in GO_FLAGS:
+        block("only go test, vet, list, env and version are allowed for this agent.")
+    sub, rest = args[0], args[1:]
+    bools, values = GO_FLAGS[sub]
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if not a.startswith("-"):
+            if sub == "version":
+                block("go version takes no arguments here.")
+            continue  # a package pattern, or a variable name for go env
+        name, eq, val = a.lstrip("-").partition("=")
+        if name in bools and not eq:
+            continue
+        if name in values:
+            if not eq:
+                if i >= len(rest):
+                    block(f"go {sub} -{name} needs a value.")
+                val = rest[i]
+                i += 1
+            if name == "tags" and not TAGS.match(val):
+                block("go -tags takes build tag names only.")
+            continue
+        block(f"go {sub} flag '{a}' is not allowed for this agent.")
 
 
 def check_bash(cmd: str, project: str) -> None:
@@ -91,29 +158,35 @@ def check_bash(cmd: str, project: str) -> None:
         block("command substitution is not allowed for this agent.")
     if ">" in re.sub(r"[0-9]?>&[0-9]", "", cmd):
         block("output redirection is not allowed for this agent; write files with Write or Edit.")
-    for seg in segments(cmd):
-        try:
-            argv = shlex.split(seg)
-        except ValueError:
-            block("unparsable command.")
-        while argv and re.match(r"^[A-Z_][A-Z0-9_]*=", argv[0]):
-            argv = argv[1:]  # VAR=value prefixes such as GOFLAGS=-tags=wardentest
+    for argv in segments(cmd):
+        # Only one environment prefix is allowed, GOFLAGS=-tags=<names>;
+        # never PATH or any other variable.
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            if not GOFLAGS_ENV.match(argv[0]):
+                block("environment prefixes are not allowed for this agent, "
+                      "except GOFLAGS=-tags=<build tags>.")
+            argv = argv[1:]
         if not argv:
             continue
         prog, args = argv[0], argv[1:]
         if prog == "cd" and len(args) <= 1:
             continue
         if prog in READ_ONLY:
+            if prog == "rg" and any(a.startswith(("--pre", "--search-zip", "-z")) for a in args):
+                block("rg preprocessors run commands; not allowed for this agent.")
             continue
         if prog == "find" and not FIND_ACTIONS.intersection(args):
             continue
         if prog == "make" and args and all(a in ("test", "fuzz-short", "rules") for a in args):
             continue
-        if prog == "go" and args and args[0] in ("test", "vet", "list", "env", "version"):
+        if prog == "go":
+            check_go(args)
             continue
         if prog == "gofmt" and args and args[0] in ("-l", "-d"):
             continue
         if prog == "git" and args and args[0] in ("status", "diff", "log", "show"):
+            if any(a.startswith(("--output", "--ext-diff", "--textconv")) for a in args):
+                block("git options that write files or run drivers are not allowed for this agent.")
             continue
         if prog == "git" and args and args[0] == "add":
             paths = [a for a in args[1:] if not a.startswith("-")]

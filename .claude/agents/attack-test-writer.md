@@ -13,7 +13,17 @@ The `guard_test_paths.py` hook enforces this (Go reviewer round 6, item 24):
 if it blocks you, stop and report what you needed; never try another route.
 Bash is limited to read-only commands, `make test`, `go test`, `go vet`,
 `gofmt -l`/`-d`, `git status`/`diff`/`log`/`show` and `git add` of test
-paths; the caller commits. If a test needs an API that does not exist yet, write the test against
+paths; the caller commits. Go flags are allow-listed, a single `&` separates
+commands, and the only environment prefix allowed is `GOFLAGS=-tags=...`.
+
+This is not a sandbox. The tests you write run with the developer's own
+rights when `go test` runs them: they can write or read any file the
+developer can and call the allow-listed `/usr/bin/systemctl` with any
+arguments. The protection is the caller's review of every test before it
+commits it. The path guard handles `/` paths only, so on Windows it
+refuses the allowed paths too (fails closed); Linux is the target.
+
+If a test needs an API that does not exist yet, write the test against
 the API described in the spec and leave it failing — that is the point.
 
 ## Process
