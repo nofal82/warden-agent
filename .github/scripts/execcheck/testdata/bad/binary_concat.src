@@ -1,0 +1,5 @@
+// path: internal/executor/primitives/bc.go
+// want: concatenation inside a Binary literal
+package primitives
+
+func f(x string) Binary { return Binary{Path: SystemctlPath + x} }

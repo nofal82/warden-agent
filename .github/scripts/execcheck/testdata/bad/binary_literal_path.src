@@ -1,0 +1,5 @@
+// path: internal/executor/primitives/bl.go
+// want: Binary.Path is not an allow-listed
+package primitives
+
+var shell = Binary{Path: "/bin/sh"}

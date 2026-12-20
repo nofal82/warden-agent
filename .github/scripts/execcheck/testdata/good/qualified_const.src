@@ -1,0 +1,6 @@
+// path: internal/executor/server.go
+package executor
+
+import p "github.com/nofal82/warden-agent/internal/executor/primitives"
+
+var b = p.Binary{Path: p.SystemctlPath}

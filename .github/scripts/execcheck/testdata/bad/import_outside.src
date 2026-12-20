@@ -1,0 +1,7 @@
+// path: internal/agent/x.go
+// want: imported outside
+package agent
+
+import "os/exec"
+
+var _ = exec.LookPath

@@ -68,7 +68,8 @@
       "Bash(gh pr list *)",
       "Bash(gh pr checks *)",
       "Bash(python3 .claude/hooks/test_hooks.py)",
-      "Bash(python3 .github/scripts/check_rules.py)"
+      "Bash(python3 .github/scripts/check_rules.py)",
+      "Bash(python3 .github/scripts/test_check_rules.py)"
     ],
     "disableBypassPermissionsMode": "disable",
     "additionalDirectories": [
@@ -92,6 +93,16 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard_code.py"
+          }
+        ]
+      }
+,
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard_test_paths.py"
           }
         ]
       }

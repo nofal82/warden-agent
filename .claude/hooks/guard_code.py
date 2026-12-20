@@ -8,6 +8,9 @@ Blocks (exit 2, reason on stderr, fed back to the agent):
   2. Anything that looks like a real secret (private keys, cloud/API tokens).
   3. Go code that launches a shell (sh/bash/zsh/dash, with or without -c).
   4. Go code importing "os/exec" outside the paths allowed in policy.json.
+  5. Go code that spells "os/exec" from fragments, or an exec.Command
+     program argument that is a literal or built at run time
+     (exec_rules.py; Go reviewer round 6, item 24).
 Rules live here and in .claude/hooks/policy.json; CI repeats checks 2-4 so a
 missed hook can never let a violation merge.
 """
@@ -18,6 +21,8 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import exec_rules  # noqa: E402  (shared with .github/scripts/check_rules.py)
 
 GUARDRAIL_PATTERNS = [
     ".claude/*",          # hooks, settings, subagents, skills
@@ -156,6 +161,15 @@ def main() -> None:
         if not any(fnmatch.fnmatch(rel, pat) for pat in allowed):
             where = ", ".join(allowed) if allowed else "nowhere in this repository"
             block(f'"os/exec" may only be imported in: {where}. File: {rel}')
+
+    # 5. Fragment-built "os/exec" and exec program strings
+    if exec_rules.fragment_exec(text):
+        block('"os/exec" built from fragments (concatenation, Sprintf, byte or rune '
+              "slices) is not allowed anywhere. Write tests that need it as data in "
+              "a non-Go testdata file.")
+    for line, why in exec_rules.exec_program_problems(text):
+        block(f"{why} (line {line} of the edit). exec.Command's program must be a "
+              "package-level constant from the allow-list in .claude/hooks/policy.json.")
 
     sys.exit(0)
 

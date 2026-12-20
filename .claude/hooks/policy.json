@@ -1,1 +1,1 @@
-{"exec_allowed_paths": ["internal/executor/primitives/*"]}
+{"exec_allowed_paths": ["internal/executor/primitives/*"], "exec_programs": {"SystemctlPath": "/usr/bin/systemctl"}}

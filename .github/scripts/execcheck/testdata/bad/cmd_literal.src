@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/cmd.go
+// want: exec.Cmd built as a literal
+package primitives
+
+import "os/exec"
+
+func f(p string) { _ = &exec.Cmd{Path: p} }

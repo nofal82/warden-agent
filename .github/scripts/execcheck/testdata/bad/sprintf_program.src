@@ -1,0 +1,10 @@
+// path: internal/executor/primitives/spf.go
+// want: not an allow-listed
+package primitives
+
+import (
+	"fmt"
+	"os/exec"
+)
+
+func f() { _ = exec.Command(fmt.Sprintf("%sh", "s")) }

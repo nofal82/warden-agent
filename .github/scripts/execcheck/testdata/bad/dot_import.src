@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/dot.go
+// want: dot-imported
+package primitives
+
+import . "os/exec"
+
+var _ = LookPath
