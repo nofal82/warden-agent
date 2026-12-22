@@ -47,10 +47,40 @@ func stableIBAN(build func() string) string {
 		// is a longer candidate of its own (MA, 28 characters).
 		if ibanValid(v) && !chanceCandidate(v, true) && !chanceCandidate(ibanBreak(v), false) && !ibanValid(v+"X") &&
 			!chanceCandidate(v[4:]+"X", false) && // a later start ending on " X"
-			cardFree(v) && cardFree(ibanBreak(v)) {
+			cardFree(v) && cardFree(ibanBreak(v)) && otherDetectorsFree(v) {
 			return v
 		}
 	}
+}
+
+// ibanMixed is the AC75 mixed grouping (14th review): runs of 4, 2, 7 and
+// the rest, with three spaces after the second run.
+func ibanMixed(v string) string {
+	return v[:4] + " " + v[4:6] + "   " + v[6:13] + " " + v[13:]
+}
+
+// otherDetectorsFree reports that no detector but iban and payment-card
+// (whose merged marker ibanOrCardMarker expects) finds anything in the
+// forms TestIBANEveryCountry writes. A random run can be a valid value of
+// another kind by chance, such as a 15-digit run starting 784 (an
+// Emirates ID) at the end of the MA mixed grouping (issue #121): the
+// earlier detector then names the merged span, and the expected marker
+// would depend on the draw.
+func otherDetectorsFree(v string) bool {
+	forms := []string{v, groupFours(v), groupFours(v) + " X", ibanMixed(v), ibanMixed(v) + " X",
+		ibanBreak(v), groupFours(ibanBreak(v))}
+	for _, d := range defaultRules() {
+		if d.id == "iban" || d.id == "payment-card" {
+			continue
+		}
+		for _, f := range forms {
+			// A detector error counts as a hit: such a draw is never used.
+			if spans, err := d.find("iban " + f + " ok."); err != nil || len(spans) > 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // stableZZ is stableIBAN for a value of n characters that need not be
@@ -138,7 +168,7 @@ func TestIBANEveryCountry(t *testing.T) {
 			}
 			// AC75 (14th review): mixed grouping, runs of 4, 2, 7 and the
 			// rest, with three spaces after the second run.
-			mixed := v[:4] + " " + v[4:6] + "   " + v[6:13] + " " + v[13:]
+			mixed := ibanMixed(v)
 			in := "iban " + mixed + " ok."
 			if out, _ := redactIn(t, c, in); out != "iban "+ibanOrCardMarker(c, mixed)+" ok." {
 				t.Errorf("%s mixed grouping %s: got %q", country, className(c), out)
@@ -538,5 +568,36 @@ func TestIBANOverlappingFalseCandidate(t *testing.T) {
 func TestIBANBufferHoldsMax(t *testing.T) {
 	if validatorParams.IBANMax > ibanBufMax {
 		t.Errorf("IBANMax %d is over ibanBufMax %d", validatorParams.IBANMax, ibanBufMax)
+	}
+}
+
+// Issue #121: a draw whose MA mixed grouping ends in a 15-digit run
+// starting 784 is an Emirates ID by chance; stableIBAN must refuse it, so
+// TestIBANEveryCountry never depends on the draw.
+func TestStableIBANRefusesChanceEmiratesID(t *testing.T) {
+	// stableIBAN itself: a builder that offers an Emirates-ID draw first,
+	// then ordinary ones, must never be answered with one of the former.
+	calls := 0
+	got := stableIBAN(func() string {
+		calls++
+		if calls%2 == 1 && calls < 40 {
+			return makeIBAN("MA", "1"+randDigits(8)+"784"+randDigits(12))
+		}
+		return maIBAN()
+	})
+	if strings.HasPrefix(got[13:], "784") {
+		t.Fatalf("stableIBAN returned a draw whose mixed grouping holds an Emirates ID")
+	}
+	for range 20 {
+		v := makeIBAN("MA", "1"+randDigits(8)+"784"+randDigits(12))
+		if !strings.HasPrefix(ibanMixed(v)[strings.LastIndexByte(ibanMixed(v), ' ')+1:], "784") {
+			t.Fatalf("mixed grouping of %q does not end in a run starting 784", v)
+		}
+		if otherDetectorsFree(v) {
+			t.Fatalf("otherDetectorsFree accepted a draw whose mixed grouping holds an Emirates ID")
+		}
+		if out, _ := redactIn(t, EText, "iban "+ibanMixed(v)+" ok."); out != "iban "+classMarker(EText, "national-id-ae")+" ok." {
+			t.Fatalf("premise: got %q, want the national-id-ae marker", out)
+		}
 	}
 }
