@@ -182,7 +182,9 @@ def check_bash(cmd: str, project: str) -> None:
         if prog == "go":
             check_go(args)
             continue
-        if prog == "gofmt" and args and args[0] in ("-l", "-d"):
+        # Every flag must be -l or -d: "gofmt -l -w" would rewrite files.
+        if prog == "gofmt" and args and args[0] in ("-l", "-d") and \
+                all(a in ("-l", "-d") or not a.startswith("-") for a in args):
             continue
         if prog == "git" and args and args[0] in ("status", "diff", "log", "show"):
             if any(a.startswith(("--output", "--ext-diff", "--textconv")) for a in args):
@@ -192,6 +194,9 @@ def check_bash(cmd: str, project: str) -> None:
             paths = [a for a in args[1:] if not a.startswith("-")]
             bad = [a for a in paths
                    if not test_path(repo_rel(os.path.normpath(os.path.join(project, a)), project) or "")]
+            # A pathspec file names paths this check never sees.
+            if any(a.startswith(("--pathspec-from-file", "--pathspec-file-nul")) for a in args[1:]):
+                block("git add --pathspec-from-file/--pathspec-file-nul are not allowed for this agent.")
             if paths and not bad and not any(a in ("-A", "--all", "-u", "--update") for a in args[1:]):
                 continue
             block("git add is allowed only for named test paths.")
