@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/alias.go
+// want: not an allow-listed
+package primitives
+
+import run "os/exec"
+
+func f(p string) { _ = run.Command(p) }

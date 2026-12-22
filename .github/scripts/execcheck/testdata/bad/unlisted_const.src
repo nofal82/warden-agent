@@ -1,0 +1,9 @@
+// path: internal/executor/primitives/unl.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+const ShPath = "/bin/sh"
+
+func f() { _ = exec.Command(ShPath) }

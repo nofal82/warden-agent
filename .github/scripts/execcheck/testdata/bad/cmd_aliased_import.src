@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/ai.go
+// want: the exec Cmd type is named
+package primitives
+
+import x "os/exec"
+
+var c x.Cmd

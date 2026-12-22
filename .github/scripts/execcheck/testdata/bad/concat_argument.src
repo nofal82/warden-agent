@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/arg.go
+// want: concatenation inside an exec call
+package primitives
+
+import "os/exec"
+
+func f(v string) { _ = exec.Command(SystemctlPath, "re"+v) }

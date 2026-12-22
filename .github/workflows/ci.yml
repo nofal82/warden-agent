@@ -29,8 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rule checker
-        run: python3 .github/scripts/check_rules.py
+      - name: Rule checker and its self-test (round 6 item 24)
+        run: |
+          python3 .github/scripts/test_check_rules.py
+          python3 .github/scripts/check_rules.py
       - name: Hook self-tests
         run: python3 .claude/hooks/test_hooks.py
 
@@ -96,6 +98,11 @@ jobs:
         run: |
           python3 .github/scripts/test_check_admin_deps.py
           python3 .github/scripts/check_admin_deps.py
+      - name: exec program AST check (round 6 item 24) and its self-test
+        run: |
+          go vet ./.github/scripts/execcheck
+          go test -count=1 ./.github/scripts/execcheck
+          go run ./.github/scripts/execcheck
       - name: Executor line ceiling (decision 0014 gate 4) and its self-test
         run: |
           python3 .github/scripts/test_check_executor_lines.py

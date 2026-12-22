@@ -1,0 +1,6 @@
+// path: internal/executor/primitives/binary_test.go
+package primitives
+
+import "testing"
+
+func TestX(t *testing.T) { _ = Binary{Path: t.TempDir() + "/env"} }

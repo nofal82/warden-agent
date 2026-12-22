@@ -1,0 +1,12 @@
+// path: internal/executor/primitives/ccv.go
+// want: exec.CommandContext used as a value
+package primitives
+
+import (
+	"context"
+	"os/exec"
+)
+
+var start = exec.CommandContext
+
+func f(ctx context.Context) error { return start(ctx, "/bin/sh").Run() }

@@ -1,0 +1,10 @@
+// path: internal/executor/primitives/shc.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+func f() {
+	const SystemctlPath = "/bin/sh"
+	_ = exec.Command(SystemctlPath)
+}

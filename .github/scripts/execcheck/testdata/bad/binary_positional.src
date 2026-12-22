@@ -1,0 +1,5 @@
+// path: internal/executor/primitives/bp.go
+// want: positional Binary literal
+package primitives
+
+var shell = Binary{SystemctlPath, 0}

@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/lit.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+func f() { _ = exec.Command("/usr/bin/systemctl", "status") }

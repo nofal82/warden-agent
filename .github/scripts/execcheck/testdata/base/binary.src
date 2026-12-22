@@ -1,0 +1,20 @@
+// path: internal/executor/primitives/binary.go
+package primitives
+
+import (
+	"context"
+	"os/exec"
+)
+
+const SystemctlPath = "/usr/bin/systemctl"
+
+type Binary struct {
+	Path  string
+	Owner uint32
+}
+
+func (b Binary) Run(ctx context.Context, args ...string) error {
+	return exec.CommandContext(ctx, b.Path, args...).Run()
+}
+
+func restart() Binary { return Binary{Path: SystemctlPath} }

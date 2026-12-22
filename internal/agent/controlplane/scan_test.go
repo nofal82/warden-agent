@@ -28,7 +28,6 @@ func TestSourceScan(t *testing.T) {
 		"grpc/encoding/" + "gzip",
 		"Use" + "Compressor",
 		"Register" + "Compressor",
-		"\"os/" + "exec\"",
 		"syscall." + "Exec",
 		"os." + "StartProcess",
 	}
@@ -47,6 +46,18 @@ func TestSourceScan(t *testing.T) {
 		"With" + "Block(",
 		"math/" + "rand",
 		"tls." + "Dial",
+	}
+	// The exec import needle is data in testdata/, not built from string
+	// fragments in Go (Go reviewer round 6, item 24: the rule checker
+	// refuses a fragment-built exec import path in any Go file).
+	needle, err := os.ReadFile(filepath.Join("testdata", "exec_import_needle.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.TrimSpace(string(needle)); len(n) != 9 || !strings.HasPrefix(n, "\"os/") {
+		t.Fatalf("testdata needle %q is not the quoted exec import path", n)
+	} else {
+		everywhere = append(everywhere, n)
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {

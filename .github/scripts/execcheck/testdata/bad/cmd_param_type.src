@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/pt.go
+// want: the exec Cmd type is named
+package primitives
+
+import "os/exec"
+
+func f(c *exec.Cmd) error { return c.Run() }

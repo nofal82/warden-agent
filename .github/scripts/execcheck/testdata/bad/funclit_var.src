@@ -1,0 +1,10 @@
+// path: internal/executor/primitives/fl.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+var run = func() error {
+	SystemctlPath := "/bin/sh"
+	return exec.Command(SystemctlPath).Run()
+}

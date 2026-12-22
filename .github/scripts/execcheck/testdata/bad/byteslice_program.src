@@ -1,0 +1,13 @@
+// path: internal/executor/primitives/bs.go
+// want: not an allow-listed
+package primitives
+
+import (
+	"context"
+	"os/exec"
+)
+
+func f(ctx context.Context) {
+	_ = exec.CommandContext(ctx,
+		string([]byte{115, 104}))
+}

@@ -1,0 +1,5 @@
+// path: internal/executor/primitives/pa.go
+// want: a .Path field is assigned
+package primitives
+
+func f(b *Binary, p string) { b.Path = p }

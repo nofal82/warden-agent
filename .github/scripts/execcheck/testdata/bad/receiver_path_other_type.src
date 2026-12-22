@@ -1,0 +1,9 @@
+// path: internal/executor/primitives/rp.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+type Other struct{ Path string }
+
+func (o Other) Run() error { return exec.Command(o.Path).Run() }

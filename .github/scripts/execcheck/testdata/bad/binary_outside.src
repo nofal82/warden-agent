@@ -1,0 +1,7 @@
+// path: internal/executor/server.go
+// want: Binary.Path is not an allow-listed
+package executor
+
+import "github.com/nofal82/warden-agent/internal/executor/primitives"
+
+func f(p string) primitives.Binary { return primitives.Binary{Path: p} }

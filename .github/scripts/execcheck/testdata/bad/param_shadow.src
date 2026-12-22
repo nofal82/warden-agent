@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/ps.go
+// want: not an allow-listed
+package primitives
+
+import "os/exec"
+
+func f(SystemctlPath string) { _ = exec.Command(SystemctlPath) }

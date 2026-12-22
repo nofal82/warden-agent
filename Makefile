@@ -18,7 +18,7 @@ GOVULNCHECK_VERSION   := v1.9.0
 GITLEAKS_VERSION      := v8.30.1
 
 .DEFAULT_GOAL := help
-.PHONY: help tools rules hooks-test admin-deps executor-net executor-lines executor-cover no-test-hooks fmt lint sec vuln test fuzz-short ci build clean
+.PHONY: help tools rules exec-ast hooks-test admin-deps executor-net executor-lines executor-cover no-test-hooks fmt lint sec vuln test fuzz-short ci build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -30,7 +30,13 @@ tools: ## Install lint and security tools (golangci-lint, gosec, govulncheck, gi
 	$(GO) install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
 
 rules: ## Warden rule checker: no shell, no secrets, os/exec only where allowed
+	python3 .github/scripts/test_check_rules.py
 	python3 .github/scripts/check_rules.py
+
+exec-ast: ## exec programs are allow-listed constants (round 6 item 24), and self-test
+	$(GO) vet ./.github/scripts/execcheck
+	$(GO) test -count=1 ./.github/scripts/execcheck
+	$(GO) run ./.github/scripts/execcheck
 
 hooks-test: ## Self-test the Claude Code guard hooks
 	python3 .claude/hooks/test_hooks.py
@@ -113,7 +119,7 @@ fuzz-short: ## Run every Go fuzz test for FUZZTIME each (default 30s)
 	done; \
 	if [ $$found = 0 ]; then echo "fuzz-short: no fuzz tests yet"; fi
 
-ci: rules hooks-test admin-deps executor-net executor-lines lint sec vuln test executor-cover no-test-hooks ## Everything CI runs, locally
+ci: rules exec-ast hooks-test admin-deps executor-net executor-lines lint sec vuln test executor-cover no-test-hooks ## Everything CI runs, locally
 
 build: ## Build binaries into ./bin
 ifneq ($(HAS_GO),)

@@ -1,0 +1,7 @@
+// path: internal/executor/primitives/pc.go
+// want: exec.Command used as a value
+package primitives
+
+import "os/exec"
+
+func f() error { return (exec.Command)("/bin/sh").Run() }
