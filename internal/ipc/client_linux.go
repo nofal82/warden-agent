@@ -187,7 +187,7 @@ func (c *Client) Status(ctx context.Context, challenge []byte) (Reply, error) {
 	if challenge != nil && len(challenge) != ChallengeBytes {
 		return Reply{}, fmt.Errorf("%w: challenge of %d bytes", ErrRequest, len(challenge))
 	}
-	return c.roundTrip(ctx, TypeStatus, challenge, c.timeouts.status)
+	return c.roundTrip(ctx, TypeStatus, challenge, c.timeouts.status, false)
 }
 
 // Execute sends one EXECUTE with the SignedEnvelope bytes unchanged
@@ -202,7 +202,7 @@ func (c *Client) Execute(ctx context.Context, signedEnvelope []byte) (Reply, err
 		return Reply{}, ctx.Err()
 	}
 	defer func() { <-c.execSlot }()
-	return c.roundTrip(ctx, TypeExecute, signedEnvelope, c.timeouts.execute)
+	return c.roundTrip(ctx, TypeExecute, signedEnvelope, c.timeouts.execute, false)
 }
 
 // ExecuteUntil sends EXECUTE and re-sends the same bytes after BUSY,
@@ -259,7 +259,19 @@ func (c *Client) InstallManifest(ctx context.Context, doc []byte) (Reply, error)
 	if err := checkLen(doc, MaxManifestBytes); err != nil {
 		return Reply{}, err
 	}
-	return c.roundTrip(ctx, TypeInstallManifest, doc, c.timeouts.trust)
+	return c.roundTrip(ctx, TypeInstallManifest, doc, c.timeouts.trust, false)
+}
+
+// InstallManifestAwait is InstallManifest that, once the client timeout
+// passes, keeps waiting for the late reply (up to LATE_REPLY_LIMIT, the
+// read's deadline) and returns it, or the read's error: the dispatcher
+// must know whether the executor answered before it sends the same
+// manifest again (agent-api R24, R28a; signing-and-updates R33).
+func (c *Client) InstallManifestAwait(ctx context.Context, doc []byte) (Reply, error) {
+	if err := checkLen(doc, MaxManifestBytes); err != nil {
+		return Reply{}, err
+	}
+	return c.roundTrip(ctx, TypeInstallManifest, doc, c.timeouts.trust, true)
 }
 
 func checkLen(b []byte, limit int) error {
@@ -274,7 +286,8 @@ func checkLen(b []byte, limit int) error {
 // is written the request is never abandoned (agent-api R28a): the reply is
 // read until it arrives, the executor closes or LATE_REPLY_LIMIT passes,
 // even after the caller got ErrLate or its ctx ended, and OnSent hears it.
-func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout time.Duration) (Reply, error) {
+// With await, the caller waits for that late outcome instead of ErrLate.
+func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout time.Duration, await bool) (Reply, error) {
 	if !c.begin() {
 		return Reply{}, ErrStopping
 	}
@@ -337,7 +350,15 @@ func (c *Client) roundTrip(ctx context.Context, t Type, payload []byte, timeout 
 	case res := <-ch:
 		return res.r, res.err
 	case <-wait.C:
-		return Reply{}, ErrLate
+		if !await {
+			return Reply{}, ErrLate
+		}
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
+	select {
+	case res := <-ch:
+		return res.r, res.err
 	case <-ctx.Done():
 		return Reply{}, ctx.Err()
 	}
