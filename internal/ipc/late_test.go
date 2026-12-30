@@ -300,6 +300,10 @@ func TestStopRefusesNewRequests(t *testing.T) {
 			_, err := c.InstallManifest(context.Background(), fakeEnvelope(96))
 			return err
 		}},
+		{"InstallManifestAwait", func(c *ipc.Client) error {
+			_, err := c.InstallManifestAwait(context.Background(), fakeEnvelope(96))
+			return err
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -505,6 +509,222 @@ func TestLateTricklingPeer(t *testing.T) {
 				t.Fatalf("read ended after %v, want at the deadline %v (slack %v): trickling extended it", el, timeout+extra, slack)
 			}
 			h.requireDoneOnce(t, c)
+		})
+	}
+}
+
+// --- InstallManifestAwait (issue #133 security review HIGH) ----------------
+//
+// The dispatcher's INSTALL_MANIFEST must not give up at the client
+// timeout: a late answer (INSTALLED) would reach the relay while the
+// dispatcher, having seen ErrLate, sent the manifest again after it was
+// accepted (R33). InstallManifestAwait keeps waiting for the in-flight
+// read, bounded by the absolute LATE_REPLY_LIMIT deadline, and never
+// returns ErrLate.
+
+// releaseAfter closes gate once d has passed since start. Waiting longer
+// on a slow runner only delays the reply further past the timeout, which
+// is the case under test, so this cannot fail a correct client.
+func releaseAfter(gate chan struct{}, start time.Time, d time.Duration) {
+	go func() {
+		time.Sleep(time.Until(start.Add(d)))
+		close(gate)
+	}()
+}
+
+// A reply held until well after the trust timeout is returned, with a nil
+// error, and the hook hears it exactly once.
+func TestInstallManifestAwaitReturnsLateReply(t *testing.T) {
+	t.Parallel()
+	const timeout, extra = 100 * time.Millisecond, 3 * time.Second
+	gate := make(chan struct{})
+	f := newFake(t, gated(validTrustFrame(t), gate))
+	h := newHookRec()
+	c := lateClient(t, f.dir, timeout, extra, h)
+	start := time.Now()
+	releaseAfter(gate, start, timeout+300*time.Millisecond)
+	r, err := c.InstallManifestAwait(context.Background(), requestFor(ipc.TypeInstallManifest))
+	if err != nil || r.Type != 0x85 || r.Signed == nil {
+		t.Fatalf("InstallManifestAwait = (%+v, %v), want the late signed INSTALL_MANIFEST reply and no error", r, err)
+	}
+	if el := time.Since(start); el < timeout {
+		t.Fatalf("returned after %v, before the timeout %v: the reply was not late", el, timeout)
+	}
+	h.requireDoneOnce(t, c)
+	h.mu.Lock()
+	o := h.done[0]
+	h.mu.Unlock()
+	if o.err != nil || o.r.Type != 0x85 {
+		t.Fatalf("hook heard (%+v, %v), want the same reply", o.r, o.err)
+	}
+}
+
+// A timely reply is returned as by InstallManifest (happy path).
+func TestInstallManifestAwaitTimely(t *testing.T) {
+	t.Parallel()
+	f := newFake(t, write(validTrustFrame(t)))
+	h := newHookRec()
+	c := lateClient(t, f.dir, 2*time.Second, time.Second, h)
+	doc := requestFor(ipc.TypeInstallManifest)
+	r, err := c.InstallManifestAwait(context.Background(), doc)
+	if err != nil || r.Type != 0x85 {
+		t.Fatalf("InstallManifestAwait = (%+v, %v), want the reply", r, err)
+	}
+	h.requireDoneOnce(t, c)
+	if recs := f.Records(); len(recs) != 1 || recs[0].header[1] != byte(ipc.TypeInstallManifest) || !bytes.Equal(recs[0].payload, doc) {
+		t.Fatalf("executor saw %d requests; want one INSTALL_MANIFEST with the document unchanged (R19)", len(recs))
+	}
+}
+
+// No late reply: the executor closing after the timeout, or staying
+// silent past the limit, gives an error that is "executor unavailable"
+// but never ErrLate (the dispatcher re-sends only then), bounded by the
+// limit; the hook hears one error.
+func TestInstallManifestAwaitLateClose(t *testing.T) {
+	t.Parallel()
+	const timeout, extra = 100 * time.Millisecond, 400 * time.Millisecond
+	for _, tc := range []struct {
+		name   string
+		silent bool
+	}{
+		{"executor closes after the timeout", false},
+		{"silent past the limit", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gate := make(chan struct{})
+			s := step{mode: modeClose, gate: gate}
+			if tc.silent {
+				s = stallAfter(nil)
+			}
+			f := newFake(t, s)
+			h := newHookRec()
+			c := lateClient(t, f.dir, timeout, extra, h)
+			start := time.Now()
+			if !tc.silent {
+				releaseAfter(gate, start, timeout+150*time.Millisecond)
+			}
+			_, err := c.InstallManifestAwait(context.Background(), requestFor(ipc.TypeInstallManifest))
+			el := time.Since(start)
+			if !errors.Is(err, ipc.ErrUnavailable) || errors.Is(err, ipc.ErrLate) {
+				t.Fatalf("err = %v, want ErrUnavailable and not ErrLate", err)
+			}
+			if el < timeout || el > timeout+extra+2*time.Second {
+				t.Fatalf("returned after %v, want after the timeout %v and about the limit %v at most", el, timeout, timeout+extra)
+			}
+			if tc.silent && el < timeout+extra {
+				t.Fatalf("returned after %v, before the limit %v, with the executor silent", el, timeout+extra)
+			}
+			h.requireDoneOnce(t, c)
+		})
+	}
+}
+
+// A peer trickling the reply cannot stretch the wait: InstallManifestAwait
+// returns at the absolute deadline with ErrUnavailable (not ErrLate).
+func TestInstallManifestAwaitTrickle(t *testing.T) {
+	t.Parallel()
+	const (
+		timeout, extra = 100 * time.Millisecond, 300 * time.Millisecond
+		gap            = 40 * time.Millisecond
+		slack          = 2 * time.Second
+	)
+	fr := validTrustFrame(t)
+	if total := time.Duration(len(fr)) * gap; total < 2*(timeout+extra+slack) {
+		t.Fatalf("fixture: a %d-byte frame trickles in %v, too short to tell the deadline apart", len(fr), total)
+	}
+	f := newFake(t, trickled(fr, gap))
+	h := newHookRec()
+	c := lateClient(t, f.dir, timeout, extra, h)
+	start := time.Now()
+	_, err := c.InstallManifestAwait(context.Background(), requestFor(ipc.TypeInstallManifest))
+	el := time.Since(start)
+	if !errors.Is(err, ipc.ErrUnavailable) || errors.Is(err, ipc.ErrLate) {
+		t.Fatalf("err = %v, want ErrUnavailable and not ErrLate", err)
+	}
+	if el < timeout+extra || el > timeout+extra+slack {
+		t.Fatalf("returned after %v, want at the deadline %v (slack %v): trickling extended it", el, timeout+extra, slack)
+	}
+	h.requireDoneOnce(t, c)
+}
+
+// A ctx cancelled while waiting (before or after the client timeout) ends
+// the caller's wait with ctx.Err() at once; the read goes on and its
+// reply still reaches the hook once (R28a).
+func TestInstallManifestAwaitCtxCancel(t *testing.T) {
+	t.Parallel()
+	const timeout, extra = 100 * time.Millisecond, 3 * time.Second
+	for _, tc := range []struct {
+		name  string
+		after time.Duration // cancel this long after the call
+	}{
+		{"cancelled before the timeout", timeout / 4},
+		{"cancelled after the timeout", timeout + 200*time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gate := make(chan struct{})
+			f := newFake(t, gated(validTrustFrame(t), gate))
+			h := newHookRec()
+			c := lateClient(t, f.dir, timeout, extra, h)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cancelled := make(chan time.Time, 1)
+			time.AfterFunc(tc.after, func() { cancelled <- time.Now(); cancel() })
+			_, err := c.InstallManifestAwait(ctx, requestFor(ipc.TypeInstallManifest))
+			back := time.Now()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if at := <-cancelled; back.Sub(at) > time.Second {
+				t.Fatalf("returned %v after the cancel, want at once (the limit is %v away)", back.Sub(at), extra)
+			}
+			if _, n := h.counts(); n != 0 {
+				t.Fatal("done called before the reply: the cancel aborted the read")
+			}
+			close(gate)
+			o := h.waitDone(t, 3*time.Second)
+			if o.err != nil || o.r.Type != 0x85 {
+				t.Fatalf("done got (%+v, %v), want the INSTALL_MANIFEST reply", o.r, o.err)
+			}
+			h.requireDoneOnce(t, c)
+		})
+	}
+}
+
+// Same §4.2 limits as InstallManifest: an empty or oversize document is
+// ErrRequest and nothing is dialled; MAX_MANIFEST_BYTES itself is sent.
+func TestInstallManifestAwaitLimits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		doc  []byte
+		ok   bool
+	}{
+		{"nil", nil, false},
+		{"empty", []byte{}, false},
+		{"MAX_MANIFEST_BYTES+1", bytes.Repeat([]byte{0x4d}, ipc.MaxManifestBytes+1), false},
+		{"1 MiB", bytes.Repeat([]byte{0x4d}, 1<<20), false},
+		{"MAX_MANIFEST_BYTES", bytes.Repeat([]byte{0x4d}, ipc.MaxManifestBytes), true},
+		{"1 byte", []byte{0x4d}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t, write(validTrustFrame(t)))
+			c := lateClient(t, f.dir, 2*time.Second, time.Second, nil)
+			_, err := c.InstallManifestAwait(context.Background(), tc.doc)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("err = %v, want the reply", err)
+				}
+				return
+			}
+			if !errors.Is(err, ipc.ErrRequest) {
+				t.Fatalf("err = %v, want ErrRequest", err)
+			}
+			if f.conns() != 0 {
+				t.Fatalf("%d connections for a refused request, want none", f.conns())
+			}
 		})
 	}
 }

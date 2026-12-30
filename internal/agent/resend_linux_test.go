@@ -21,6 +21,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,6 +196,114 @@ func TestDispatchManifestStoppingNotResent(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if n, w := len(exec.manifestCalls()), bo.all(); n != 1 || len(w) != 0 {
 		t.Fatalf("after ErrStopping: %d INSTALL_MANIFEST calls and %d backoff waits; want 1 and none", n, len(w))
+	}
+}
+
+// R33 (issue #133 security review HIGH): the dispatcher sends manifests
+// only with InstallManifestAwait, which waits for a late reply. With the
+// non-waiting InstallManifest a late INSTALLED would reach the relay while
+// the dispatcher, having seen ErrLate, sends the manifest again after it
+// was accepted, each time spending a result_sequence and a trust-reserve
+// outbox file. Every path: first send, re-sends, PendBundle.
+func TestDispatchManifestOnlyAwait(t *testing.T) {
+	t.Parallel()
+	exec := &fakeExec{reply: func(_ string, n int) (ipc.Reply, error) {
+		switch n {
+		case 0:
+			return ipc.Reply{}, fmt.Errorf("fake: %w", ipc.ErrUnavailable)
+		case 1:
+			return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_BUSY), nil
+		}
+		return signedReplyFor("manifest"), nil
+	}}
+	fx := startDispatch(t, exec, &backoff{}, func(d *agent.Dispatcher) { d.PendBundle([]byte("FAKE-BUNDLE-MANIFEST-AWAIT")) })
+	waitCalls(t, "an answered INSTALL_MANIFEST", 2*time.Second, func() bool {
+		return len(exec.snapshot()) >= 3 && fx.d.PendingManifest() == nil
+	})
+	mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, []byte("FAKE-MANIFEST-AWAIT")))
+	waitCalls(t, "the control-plane INSTALL_MANIFEST", 2*time.Second, func() bool {
+		return len(exec.snapshot()) >= 4 && fx.d.PendingManifest() == nil
+	})
+	for i, c := range exec.snapshot() {
+		if c.op != "manifest" {
+			t.Fatalf("dispatcher request %d used %q; want only InstallManifestAwait", i, c.op)
+		}
+	}
+}
+
+// lockedBuf is a log sink safe to read while runTrust writes to it.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// Issue #133 security review MEDIUM: an IPC protocol refusal of a pending
+// manifest is logged as a WARN once per distinct code, when it differs
+// from the last one logged: re-sends every 30 s cannot flood the journal,
+// and a change of cause is still seen.
+func TestDispatchManifestRefusalLoggedOnce(t *testing.T) {
+	t.Parallel()
+	busy := wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_BUSY
+	thr := wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_THROTTLED
+	down := wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_SHUTTING_DOWN
+	for _, tc := range []struct {
+		name  string
+		codes []wardenv1.IpcRefusalCode
+		want  []wardenv1.IpcRefusalCode // the WARN lines, in order
+	}{
+		{"three BUSY then THROTTLED", []wardenv1.IpcRefusalCode{busy, busy, busy, thr}, []wardenv1.IpcRefusalCode{busy, thr}},
+		{"BUSY, THROTTLED, BUSY", []wardenv1.IpcRefusalCode{busy, thr, busy}, []wardenv1.IpcRefusalCode{busy, thr, busy}},
+		{"one SHUTTING_DOWN", []wardenv1.IpcRefusalCode{down}, []wardenv1.IpcRefusalCode{down}},
+		{"ten THROTTLED", []wardenv1.IpcRefusalCode{thr, thr, thr, thr, thr, thr, thr, thr, thr, thr}, []wardenv1.IpcRefusalCode{thr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exec := &fakeExec{reply: func(_ string, n int) (ipc.Reply, error) {
+				if n < len(tc.codes) {
+					return refusal(tc.codes[n]), nil
+				}
+				return signedReplyFor("manifest"), nil
+			}}
+			buf := &lockedBuf{}
+			d := agent.NewDispatcher(agent.DispatchConfig{
+				Executor: exec, Status: &fakeStatus{}, ServerID: fwdServerA, Enqueue: newSink().enqueue,
+				Log: slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			})
+			d.SetSleep((&backoff{}).sleep)
+			go d.Run(runCtx(t))
+			mustAccept(t, d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, []byte("FAKE-MANIFEST-REFUSED")))
+			waitCalls(t, "the answered INSTALL_MANIFEST", 2*time.Second, func() bool {
+				return len(exec.manifestCalls()) >= len(tc.codes)+1 && d.PendingManifest() == nil
+			})
+			var got []string
+			for _, line := range strings.Split(buf.String(), "\n") {
+				if !strings.Contains(line, "level=WARN") {
+					continue
+				}
+				for _, c := range []wardenv1.IpcRefusalCode{busy, thr, down} {
+					if strings.Contains(line, c.String()) {
+						got = append(got, c.String())
+					}
+				}
+			}
+			var want []string
+			for _, c := range tc.want {
+				want = append(want, c.String())
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("refusal WARN lines %v, want %v (once per change of code)\nlog:\n%s", got, want, buf.String())
+			}
+			if strings.Contains(buf.String(), "FAKE-MANIFEST-REFUSED") {
+				t.Fatal("the manifest document reached the log")
+			}
+		})
 	}
 }
 
