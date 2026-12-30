@@ -3,11 +3,9 @@ package agent_test
 // Attack and failure tests for agent-api R28a (issue #110) on the agent
 // side: the stop drain (Relay.Flush, ExecutorLink.Drain called by Serve
 // after the stream has ended, on every return path), the dispatcher's
-// handling of a late INSTALL_MANIFEST (never re-sent once the executor
-// may have answered, while a newer pending manifest still goes), and no
-// new delivery after stop. Written before the implementation; they fail
-// to compile until Relay.Flush, ExecutorLink.Drain, agent.ErrStopped and
-// ipc.ErrLate exist.
+// handling of a late INSTALL_MANIFEST (re-sent with backoff until an
+// answer, since Go reviewer round 7 item 40, issue #133; a newer pending
+// manifest replaces it), and no new delivery after stop.
 
 import (
 	"bytes"
@@ -89,51 +87,93 @@ func TestRelayLateReplyAfterFlushQueued(t *testing.T) {
 
 // --- Dispatcher --------------------------------------------------------------
 
-// R24, R28a: an INSTALL_MANIFEST whose reply is late may have been
-// installed and answered (the late reply is queued by the relay), so the
-// pending manifest is cleared and never sent again.
-func TestDispatchManifestLateNotResent(t *testing.T) {
+// R24 as amended by Go reviewer round 7 item 40 (issue #133): a manifest
+// handoff that timed out (ErrLate) is not a refusal. The same bytes are
+// sent again with the R47 backoff (1 s doubling to 30 s) until an answer
+// comes back; the answer clears the pending slot and ends the re-sends.
+// The backoff is the test's: no real second passes.
+func TestDispatchManifestLateResent(t *testing.T) {
 	t.Parallel()
-	exec := &fakeExec{reply: func(string, int) (ipc.Reply, error) {
-		return ipc.Reply{}, fmt.Errorf("fake: %w", ipc.ErrLate)
-	}}
-	fx := newDispatch(t, exec, true)
-	mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, []byte("FAKE-MANIFEST-LATE")))
-	waitCalls(t, "INSTALL_MANIFEST", 2*time.Second, func() bool { return len(exec.manifestCalls()) >= 1 })
-	time.Sleep(ipc.RetryFirst + 500*time.Millisecond) // past the first backoff step
-	if n := len(exec.manifestCalls()); n != 1 {
-		t.Fatalf("INSTALL_MANIFEST sent %d times after a late reply, want exactly 1", n)
-	}
-}
-
-// R24, R28a: a newer manifest accepted while the late one was in flight
-// stays pending and is sent; the late one is not sent again.
-func TestDispatchManifestLateNewerStaysPending(t *testing.T) {
-	t.Parallel()
-	hold := make(chan struct{})
+	const lates = 7
 	exec := &fakeExec{reply: func(_ string, n int) (ipc.Reply, error) {
-		if n == 0 {
-			<-hold
+		if n < lates {
 			return ipc.Reply{}, fmt.Errorf("fake: %w", ipc.ErrLate)
 		}
 		return signedReplyFor("manifest"), nil
 	}}
-	fx := newDispatch(t, exec, true)
-	a, b := []byte("FAKE-MANIFEST-OLD"), []byte("FAKE-MANIFEST-NEW")
-	mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, a))
-	waitCalls(t, "first INSTALL_MANIFEST", 2*time.Second, func() bool { return len(exec.manifestCalls()) == 1 })
-	mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, b))
-	close(hold)
-	waitCalls(t, "newer INSTALL_MANIFEST", ipc.RetryFirst+2*time.Second, func() bool { return len(exec.manifestCalls()) >= 2 })
-	time.Sleep(ipc.RetryFirst + 200*time.Millisecond)
+	bo := &backoff{}
+	fx := startDispatch(t, exec, bo, nil)
+	doc := []byte("FAKE-MANIFEST-LATE")
+	mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, doc))
+	waitCalls(t, "the answered INSTALL_MANIFEST", 5*time.Second, func() bool {
+		return len(exec.manifestCalls()) >= lates+1 && fx.d.PendingManifest() == nil
+	})
 	calls := exec.manifestCalls()
-	if len(calls) != 2 || !bytes.Equal(calls[0].b, a) || !bytes.Equal(calls[1].b, b) {
-		t.Fatalf("INSTALL_MANIFEST sent %d times; want the old one once, then the newer one once", len(calls))
+	for i, c := range calls {
+		if !bytes.Equal(c.b, doc) {
+			t.Fatalf("INSTALL_MANIFEST %d carried other bytes; R24 re-sends the same manifest", i)
+		}
+	}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
+	if got := bo.all(); !slices.Equal(got, want) {
+		t.Fatalf("backoff waits %v, want %v (R47: 1 s doubling to 30 s)", got, want)
+	}
+	requireIdleThenProbe(t, fx, exec, lates+1)
+	if got := bo.all(); len(got) != lates {
+		t.Fatalf("%d backoff waits after the answer, want none (an answer ends the re-sends)", len(got)-lates)
 	}
 }
 
-// R24 (unchanged by R28a): a BUSY refusal and a failed connection are not
-// answers; the pending manifest is sent again with backoff.
+// R24 (issue #133): a newer manifest accepted while one is in flight
+// replaces it. When the in-flight one then times out, the newer one is
+// sent and the old one never again, whether the old one came from the
+// control plane or from the enrollment bundle (PendBundle).
+func TestDispatchManifestLateNewerReplaces(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		bundle bool
+	}{
+		{"old from the control plane", false},
+		{"old from the enrollment bundle", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hold := make(chan struct{})
+			exec := &fakeExec{reply: func(_ string, n int) (ipc.Reply, error) {
+				if n == 0 {
+					<-hold
+					return ipc.Reply{}, fmt.Errorf("fake: %w", ipc.ErrLate)
+				}
+				return signedReplyFor("manifest"), nil
+			}}
+			a, b := []byte("FAKE-MANIFEST-OLD"), []byte("FAKE-MANIFEST-NEW")
+			fx := startDispatch(t, exec, &backoff{}, func(d *agent.Dispatcher) {
+				if tc.bundle {
+					d.PendBundle(a)
+				}
+			})
+			if !tc.bundle {
+				mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, a))
+			}
+			waitCalls(t, "first INSTALL_MANIFEST", 2*time.Second, func() bool { return len(exec.manifestCalls()) == 1 })
+			mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, b))
+			close(hold)
+			waitCalls(t, "newer INSTALL_MANIFEST answered", 2*time.Second, func() bool {
+				return len(exec.manifestCalls()) >= 2 && fx.d.PendingManifest() == nil
+			})
+			calls := exec.manifestCalls()
+			if !bytes.Equal(calls[0].b, a) || !bytes.Equal(calls[1].b, b) {
+				t.Fatalf("INSTALL_MANIFEST order wrong; want the old one, then the newer one")
+			}
+			requireIdleThenProbe(t, fx, exec, 2)
+		})
+	}
+}
+
+// R24, R47 (issue #133): an IPC protocol refusal (BUSY, SHUTTING_DOWN,
+// THROTTLED), a failed connection and a timeout are not answers; the same
+// bytes are sent again after one backoff step, and the answer ends it.
 func TestDispatchManifestNotLateRetried(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,9 +181,16 @@ func TestDispatchManifestNotLateRetried(t *testing.T) {
 		first func() (ipc.Reply, error)
 	}{
 		{"BUSY refusal", func() (ipc.Reply, error) { return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_BUSY), nil }},
+		{"SHUTTING_DOWN refusal", func() (ipc.Reply, error) {
+			return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_SHUTTING_DOWN), nil
+		}},
+		{"THROTTLED refusal", func() (ipc.Reply, error) {
+			return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_THROTTLED), nil
+		}},
 		{"failed connection", func() (ipc.Reply, error) {
 			return ipc.Reply{}, fmt.Errorf("fake connect: %w", ipc.ErrUnavailable)
 		}},
+		{"late reply", func() (ipc.Reply, error) { return ipc.Reply{}, fmt.Errorf("fake: %w", ipc.ErrLate) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,13 +200,20 @@ func TestDispatchManifestNotLateRetried(t *testing.T) {
 				}
 				return signedReplyFor("manifest"), nil
 			}}
-			fx := newDispatch(t, exec, true)
+			bo := &backoff{}
+			fx := startDispatch(t, exec, bo, nil)
 			doc := []byte("FAKE-MANIFEST-RETRY")
 			mustAccept(t, fx.d, trustDelivery(wardenv1.TrustKind_TRUST_KIND_MANIFEST, doc))
-			waitCalls(t, "re-sent INSTALL_MANIFEST", ipc.RetryFirst+2*time.Second, func() bool { return len(exec.manifestCalls()) >= 2 })
+			waitCalls(t, "re-sent INSTALL_MANIFEST answered", 2*time.Second, func() bool {
+				return len(exec.manifestCalls()) >= 2 && fx.d.PendingManifest() == nil
+			})
 			if c := exec.manifestCalls(); !bytes.Equal(c[1].b, doc) {
 				t.Fatal("re-sent bytes differ")
 			}
+			if got := bo.all(); !slices.Equal(got, []time.Duration{ipc.RetryFirst}) {
+				t.Fatalf("backoff waits %v, want one of %v before the re-send", got, ipc.RetryFirst)
+			}
+			requireIdleThenProbe(t, fx, exec, 2)
 		})
 	}
 }
@@ -197,7 +251,8 @@ func TestDispatchAcceptAfterStop(t *testing.T) {
 			if err := fx.d.Accept(tc.c(t)); !errors.Is(err, agent.ErrStopped) {
 				t.Fatalf("Accept after stop = %v, want ErrStopped", err)
 			}
-			time.Sleep(50 * time.Millisecond)
+			// No settle sleep: Run has returned, so nothing runs after
+			// Accept, and Accept itself is synchronous.
 			if n, st, out := len(exec.snapshot()), len(fx.st.all()), fx.out.len(); n+st+out != 0 {
 				t.Fatalf("after stop: %d executor requests, %d status requests, %d outbox payloads; want none", n, st, out)
 			}

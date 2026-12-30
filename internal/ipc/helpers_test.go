@@ -50,6 +50,13 @@ type step struct {
 	mode  stepMode
 	reply []byte
 	delay time.Duration // wait between reading the request and replying
+	// gate, if not nil, holds the reply (or the close) until it is closed:
+	// a test releases it after the caller has seen its timeout, so the
+	// order never depends on the runner's speed.
+	gate chan struct{}
+	// trickle, if not zero, writes the reply one byte at a time with this
+	// gap between bytes (a peer feeding the read deadline, R28a).
+	trickle time.Duration
 }
 
 func write(b []byte) step      { return step{mode: modeWrite, reply: b} }
@@ -57,6 +64,16 @@ func closeNoReply() step       { return step{mode: modeClose} }
 func stallAfter(b []byte) step { return step{mode: modeStall, reply: b} }
 func delayed(b []byte, d time.Duration) step {
 	return step{mode: modeWrite, reply: b, delay: d}
+}
+
+// gated holds the reply b until gate is closed.
+func gated(b []byte, gate chan struct{}) step {
+	return step{mode: modeWrite, reply: b, gate: gate}
+}
+
+// trickled writes b one byte every gap.
+func trickled(b []byte, gap time.Duration) step {
+	return step{mode: modeWrite, reply: b, trickle: gap}
 }
 
 // record is one connection as the fake executor saw it.
@@ -190,6 +207,12 @@ func (f *fakeExecutor) handle(conn *net.UnixConn, s step) {
 		case <-f.done:
 		}
 	}
+	if s.gate != nil {
+		select {
+		case <-s.gate:
+		case <-f.done:
+		}
+	}
 	f.mu.Lock()
 	if rec.total > 0 {
 		f.active--
@@ -198,12 +221,34 @@ func (f *fakeExecutor) handle(conn *net.UnixConn, s step) {
 	if rec.total == 0 {
 		return // a refusing client wrote nothing: never answer it
 	}
+	if s.trickle > 0 {
+		f.trickle(conn, s.reply, s.trickle)
+		return
+	}
 	if s.mode != modeClose && len(s.reply) > 0 {
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = conn.Write(s.reply)
 	}
 	if s.mode == modeStall {
 		<-f.done
+	}
+}
+
+// trickle writes b one byte at a time, gap apart, until it is all written,
+// the client closes (write error) or the fake is closed.
+func (f *fakeExecutor) trickle(conn *net.UnixConn, b []byte, gap time.Duration) {
+	for i := range b {
+		if i > 0 {
+			select {
+			case <-time.After(gap):
+			case <-f.done:
+				return
+			}
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write(b[i : i+1]); err != nil {
+			return
+		}
 	}
 }
 

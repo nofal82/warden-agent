@@ -121,7 +121,10 @@ func assertNoDocInLog(t *testing.T, logged string, doc []byte) {
 
 // TestHandBundleManifest: R33, AC11. Exactly one call with the bytes read,
 // only while NONE_ACCEPTED; every failure is a WARN and false, without a
-// retry here (the ipc client applies R47).
+// retry here. A handoff that got no answer (an error or an IPC protocol
+// refusal) returns the doc as pending, for the dispatcher to send again
+// with backoff (agent-api R24, issue #133); any executor answer, accepted
+// or not, returns nil.
 func TestHandBundleManifest(t *testing.T) {
 	t.Parallel()
 	none := wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED
@@ -142,6 +145,9 @@ func TestHandBundleManifest(t *testing.T) {
 		wantCalls int
 		want      bool
 		warn      int
+		// pending: the doc is returned to be sent again (no answer came
+		// back: agent-api R24, signing-and-updates R33, issue #133).
+		pending bool
 	}{
 		{name: "none accepted, signed status: one call", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
 			wantRead: true, wantCalls: 1, want: true, warn: mustNotWarn},
@@ -169,12 +175,44 @@ func TestHandBundleManifest(t *testing.T) {
 			readErr: fmt.Errorf("read: %w", identity.ErrFileTooLarge), wantRead: true, warn: mustWarn},
 		{name: "bundle-manifest empty", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
 			readData: []byte{}, wantRead: true, warn: mustWarn},
-		{name: "InstallManifest error: one call, no retry", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
-			installEr: errors.New("ipc: no reply"), wantRead: true, wantCalls: 1, warn: mustWarn},
-		{name: "InstallManifest refusal: one call, no retry", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+		{name: "InstallManifest error: one call, no retry here, pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			installEr: errors.New("ipc: no reply"), wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "InstallManifest late (ErrLate): pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			installEr: fmt.Errorf("fake: %w", ipc.ErrLate), wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "InstallManifest failed connection (ErrUnavailable): pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			installEr: fmt.Errorf("fake connect: %w", ipc.ErrUnavailable), wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "InstallManifest refusal BUSY: one call, no retry here, pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
 			reply: func(testing.TB) ipc.Reply {
 				return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_BUSY)
-			}, wantRead: true, wantCalls: 1, warn: mustWarn},
+			}, wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "InstallManifest refusal SHUTTING_DOWN: pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(testing.TB) ipc.Reply {
+				return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_SHUTTING_DOWN)
+			}, wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "InstallManifest refusal THROTTLED: pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(testing.TB) ipc.Reply {
+				return refusal(wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_THROTTLED)
+			}, wantRead: true, wantCalls: 1, warn: mustWarn, pending: true},
+		{name: "answer NO_CHANGE: handed, nothing pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(t testing.TB) ipc.Reply {
+				return trustAnswer(t, wardenv1.TrustInstallResult_TRUST_INSTALL_RESULT_NO_CHANGE, true)
+			}, wantRead: true, wantCalls: 1, want: true},
+		{name: "answer MANIFEST_INVALID: handed, nothing pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(t testing.TB) ipc.Reply {
+				return trustAnswer(t, wardenv1.TrustInstallResult_TRUST_INSTALL_RESULT_MANIFEST_INVALID, true)
+			}, wantRead: true, wantCalls: 1, want: true},
+		{name: "answer MANIFEST_ROLLBACK: handed, nothing pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(t testing.TB) ipc.Reply {
+				return trustAnswer(t, wardenv1.TrustInstallResult_TRUST_INSTALL_RESULT_MANIFEST_ROLLBACK, true)
+			}, wantRead: true, wantCalls: 1, want: true},
+		{name: "answer SEQUENCE_CONFLICT: handed, nothing pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(t testing.TB) ipc.Reply {
+				return trustAnswer(t, wardenv1.TrustInstallResult_TRUST_INSTALL_RESULT_SEQUENCE_CONFLICT, true)
+			}, wantRead: true, wantCalls: 1, want: true},
+		{name: "unsigned answer MANIFEST_INVALID: handed, nothing pending", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
+			reply: func(t testing.TB) ipc.Reply {
+				return trustAnswer(t, wardenv1.TrustInstallResult_TRUST_INSTALL_RESULT_MANIFEST_INVALID, false)
+			}, wantRead: true, wantCalls: 1, want: true},
 		{name: "context already cancelled: nothing sent", start: func(t testing.TB) ipc.Reply { return statusReplySigned(t, none) },
 			cancelled: true},
 	}
@@ -196,10 +234,16 @@ func TestHandBundleManifest(t *testing.T) {
 				cancel()
 			}
 			log, buf := captureLog()
-			got := agent.HandBundleManifest(ctx, tc.start(t), ex, rd.read, log)
+			got, pending := agent.HandBundleManifest(ctx, tc.start(t), ex, rd.read, log)
 
 			if got != tc.want {
-				t.Errorf("HandBundleManifest = %v, want %v", got, tc.want)
+				t.Errorf("HandBundleManifest handed = %v, want %v", got, tc.want)
+			}
+			switch {
+			case tc.pending && !bytes.Equal(pending, doc):
+				t.Errorf("pending = %d bytes, want the document read (%d bytes): no answer came back", len(pending), len(doc))
+			case !tc.pending && pending != nil:
+				t.Errorf("pending = %d bytes, want nil: an answer came back or nothing was sent", len(pending))
 			}
 			if len(ex.calls) != tc.wantCalls {
 				t.Fatalf("InstallManifest called %d times, want %d", len(ex.calls), tc.wantCalls)
@@ -236,12 +280,12 @@ func TestHandBundleManifestNeverAfter(t *testing.T) {
 	rd := &fakeRead{data: doc}
 	ex := &fakeInstaller{reply: installedReply(t)}
 	log, buf := captureLog()
-	if !agent.HandBundleManifest(context.Background(), statusReplySigned(t, wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED), ex, rd.read, log) {
-		t.Fatal("first handoff while NONE_ACCEPTED returned false")
+	if ok, pending := agent.HandBundleManifest(context.Background(), statusReplySigned(t, wardenv1.SequenceState_SEQUENCE_STATE_NONE_ACCEPTED), ex, rd.read, log); !ok || pending != nil {
+		t.Fatalf("first handoff while NONE_ACCEPTED = (%v, %d pending bytes), want (true, nil)", ok, len(pending))
 	}
 	for i := 0; i < 3; i++ {
-		if agent.HandBundleManifest(context.Background(), statusReplySigned(t, wardenv1.SequenceState_SEQUENCE_STATE_RECORDED), ex, rd.read, log) {
-			t.Fatalf("restart %d: handoff reported true while RECORDED", i+1)
+		if ok, pending := agent.HandBundleManifest(context.Background(), statusReplySigned(t, wardenv1.SequenceState_SEQUENCE_STATE_RECORDED), ex, rd.read, log); ok || pending != nil {
+			t.Fatalf("restart %d: handoff = (%v, %d pending bytes) while RECORDED, want (false, nil)", i+1, ok, len(pending))
 		}
 	}
 	if len(ex.calls) != 1 || len(rd.paths) != 1 {
@@ -263,19 +307,23 @@ func TestStartAndHandWiring(t *testing.T) {
 		replies   []wardenv1.SequenceState // delivered by Start, in order
 		ok        bool
 		wantCalls int
+		installEr error // returned by InstallManifest
+		pending   bool  // StartAndHand returns the doc to send again (#133)
 	}{
-		{"start reply NONE_ACCEPTED: one handoff", []wardenv1.SequenceState{none}, true, 1},
-		{"start STATUS failed: nothing read or sent", []wardenv1.SequenceState{none}, false, 0},
-		{"start returned true with no reply: nothing", nil, true, 0},
-		{"only the first reply counts", []wardenv1.SequenceState{recorded, none}, true, 0},
+		{"start reply NONE_ACCEPTED: one handoff", []wardenv1.SequenceState{none}, true, 1, nil, false},
+		{"start STATUS failed: nothing read or sent", []wardenv1.SequenceState{none}, false, 0, nil, false},
+		{"start returned true with no reply: nothing", nil, true, 0, nil, false},
+		{"only the first reply counts", []wardenv1.SequenceState{recorded, none}, true, 0, nil, false},
+		{"handoff late: doc pending", []wardenv1.SequenceState{none}, true, 1, fmt.Errorf("fake: %w", ipc.ErrLate), true},
+		{"handoff failed connection: doc pending", []wardenv1.SequenceState{none}, true, 1, fmt.Errorf("fake: %w", ipc.ErrUnavailable), true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			ex := &fakeInstaller{reply: installedReply(t)}
+			ex := &fakeInstaller{reply: installedReply(t), err: c.installEr}
 			rd := &fakeRead{data: manifestDoc()}
 			log, _ := captureLog()
-			later := agent.StartAndHand(context.Background(), func(_ context.Context, on func(ipc.Reply)) bool {
+			later, pending := agent.StartAndHand(context.Background(), func(_ context.Context, on func(ipc.Reply)) bool {
 				for _, st := range c.replies {
 					on(statusReplySigned(t, st))
 				}
@@ -285,6 +333,12 @@ func TestStartAndHandWiring(t *testing.T) {
 			later(statusReplySigned(t, none))
 			if len(ex.calls) != c.wantCalls {
 				t.Fatalf("InstallManifest calls = %d, want %d", len(ex.calls), c.wantCalls)
+			}
+			if c.pending && !bytes.Equal(pending, manifestDoc()) {
+				t.Fatalf("pending = %d bytes, want the bundle manifest: the handoff got no answer", len(pending))
+			}
+			if !c.pending && pending != nil {
+				t.Fatalf("pending = %d bytes, want nil", len(pending))
 			}
 			if c.wantCalls == 0 && len(rd.paths) != 0 {
 				t.Fatalf("bundle manifest read without a handoff: %v", rd.paths)
