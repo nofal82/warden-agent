@@ -21,7 +21,9 @@ var (
 	// errWrite: a phase B write failed; the server holds inert Warden
 	// files and no unit (R33), removed by the partial cleanup of §5.4a.
 	errWrite = errors.New("warden-admin: install stopped part-way")
-	// errNoManifest: the enrollment bundle carries no manifest (R22).
+	// errNoManifest: the enrollment bundle carries no manifest (R22). It
+	// does not wrap identity.ErrEnrollBundle: the bundle is well formed,
+	// and the installer refuses what it lacks.
 	errNoManifest = errors.New("warden-admin: R22: the enrollment bundle carries no manifest")
 )
 

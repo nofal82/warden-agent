@@ -127,8 +127,9 @@ inert files and no units (R33). Remove only what it wrote:
   or `/usr/local/sbin/` (the directories above take theirs with them);
 - `/usr/local/libexec/`, only if the installer created it and it is empty
   (`rmdir`);
-- every ACL entry granted on `/var/log/nginx` (the ACL commands of
-  agent-packaging §5.4 step 5, without the account removal).
+- every ACL entry granted under agent-packaging R1: on `/var/log/nginx`
+  (access and default entries) and on its `error.log` (the ACL commands
+  of agent-packaging §5.4 step 5, without the account removal).
 
 The accounts, `/var/lib/warden-agent/`, the mount point and the mounted
 image stay. Run the installer again with a new enrollment bundle, because
