@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path"
 	"sync"
@@ -28,41 +29,46 @@ type ManifestInstaller interface {
 // INSTALL_* reply (R34). A missing, unsafe, oversize or empty file is
 // logged and not sent: envelopes stay refused (MANIFEST_REQUIRED) until the
 // control plane delivers a manifest (agent-identity R18). It reports
-// whether a reply that is not a refusal came back.
-func handBundleManifest(ctx context.Context, start ipc.Reply, ex ManifestInstaller, read func(string, int64) ([]byte, error), log *slog.Logger) bool {
+// whether a reply that is not a refusal came back, and returns the bytes
+// sent when none did (a timeout, a failed connection or an IPC protocol
+// refusal): that handoff is not finished and is sent again (R33,
+// agent-api R24).
+func handBundleManifest(ctx context.Context, start ipc.Reply, ex ManifestInstaller, read func(string, int64) ([]byte, error), log *slog.Logger) (handed bool, pending []byte) {
 	if start.Type == ipc.ReplyRefusal || ctx.Err() != nil {
-		return false
+		return false, nil
 	}
 	body, ok := start.UnsignedBody, true
 	if start.Signed != nil {
 		body, ok = advisory.SignedBody(start.Signed)
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
 	if h, ok := advisory.DecodeStatus(body); !ok || !h.ManifestNoneAccepted {
-		return false
+		return false, nil
 	}
 	doc, err := read(bundleManifestPath, ipc.MaxManifestBytes)
 	if err == nil && len(doc) == 0 {
 		log.Warn("agent: bundle manifest is empty; not handed to the executor")
-		return false
+		return false, nil
 	}
 	if err != nil {
 		log.Warn("agent: bundle manifest unreadable; not handed to the executor", "error", err.Error())
-		return false
+		return false, nil
 	}
 	rep, err := ex.InstallManifest(ctx, doc)
 	switch {
+	case ctx.Err() != nil || errors.Is(err, ipc.ErrStopping):
+		return false, nil
 	case err != nil:
-		log.Warn("agent: bundle manifest handoff not delivered", "error", err.Error())
-		return false
+		log.Warn("agent: bundle manifest handoff not answered; sent again", "error", err.Error())
+		return false, doc
 	case rep.Type == ipc.ReplyRefusal:
-		log.Warn("agent: bundle manifest handoff refused", "refusal", rep.Refusal.String())
-		return false
+		log.Warn("agent: bundle manifest handoff refused by the IPC protocol; sent again", "refusal", rep.Refusal.String())
+		return false, doc
 	}
 	log.Info("agent: bundle manifest handed to the executor")
-	return true
+	return true, nil
 }
 
 // firstReply keeps the first STATUS reply the monitor delivers: the one to
@@ -91,14 +97,18 @@ func (f *firstReply) get() *ipc.Reply {
 // the handoff cannot race a manifest the control plane delivers; it is
 // bounded by one INSTALL_MANIFEST round trip (ipc.TrustReplyTimeout). If
 // the start STATUS fails, nothing is handed in this run: the control plane
-// delivers the manifest after enrollment (agent-identity R18).
+// delivers the manifest after enrollment (agent-identity R18). It returns
+// the bundle manifest when its handoff got no answer; the dispatcher sends
+// it again (pendBundle).
 func startAndHand(ctx context.Context, start func(context.Context) bool, first *firstReply, ex ManifestInstaller,
-	read func(string, int64) ([]byte, error), log *slog.Logger) {
+	read func(string, int64) ([]byte, error), log *slog.Logger) []byte {
 	if !start(ctx) {
 		log.Warn("agent: executor unavailable at start")
-		return
+		return nil
 	}
 	if r := first.get(); r != nil {
-		handBundleManifest(ctx, *r, ex, read, log)
+		_, pending := handBundleManifest(ctx, *r, ex, read, log)
+		return pending
 	}
+	return nil
 }

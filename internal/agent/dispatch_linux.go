@@ -309,8 +309,32 @@ func (d *Dispatcher) remember(sum [32]byte) {
 	d.doneOrder = append(d.doneOrder, sum)
 }
 
-// runTrust forwards the pending manifest, re-sending after a refusal or a
-// failed connection with the R47 backoff while it is pending (R24).
+// pendBundle makes the bundle manifest pending when its start handoff got
+// no answer (signing-and-updates R33: not finished, sent again), unless a
+// control-plane manifest is already pending: that one is newer (R24).
+func (d *Dispatcher) pendBundle(doc []byte) {
+	if len(doc) == 0 {
+		return
+	}
+	d.mu.Lock()
+	set := d.manifest == nil
+	if set {
+		d.manifest = bytes.Clone(doc)
+	}
+	d.mu.Unlock()
+	if set {
+		select {
+		case d.trustWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// runTrust forwards the pending manifest, re-sending the same bytes with
+// the R47 backoff until the executor answers (R24). Any answer ends the
+// re-sends and reaches the relay, accepted or not; a timeout (ErrLate), a
+// failed connection or an IPC protocol refusal is no answer (Go reviewer
+// round 7, item 40).
 func (d *Dispatcher) runTrust(ctx context.Context) {
 	wait := ipc.RetryFirst
 	for {
@@ -327,13 +351,10 @@ func (d *Dispatcher) runTrust(ctx context.Context) {
 			}
 		}
 		rep, err := d.cfg.Executor.InstallManifest(ctx, doc)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, ipc.ErrStopping) {
 			return
 		}
-		// A reply, or a timeout after the frame was written: the late
-		// reply is read and reported under R28a, so it is not sent again
-		// (R24).
-		if err == nil && rep.Type != ipc.ReplyRefusal || errors.Is(err, ipc.ErrLate) {
+		if err == nil && rep.Type != ipc.ReplyRefusal {
 			d.mu.Lock()
 			if bytes.Equal(d.manifest, doc) {
 				d.manifest = nil
