@@ -205,7 +205,7 @@ func installerTrustState(s *installState) *wardenv1.TrustStateFile {
 
 // agentConf is step 4: /etc/warden-agent/ (agent-identity §4.7, R10e),
 // executor-binding last (R25). The manifest is written unverified (R22);
-// a bundle without one writes no file (a recorded decision, #108 1b-i).
+// phase A refused a bundle without one.
 func (w writer) agentConf(s *installState) (string, error) {
 	endpoints, err := json.Marshal(struct {
 		Enroll     string `json:"enroll_endpoint"`
@@ -229,12 +229,7 @@ func (w writer) agentConf(s *installState) (string, error) {
 		{identity.FileAgentCA, s.b.AgentCA},
 		{identity.FileEndpoints, endpoints},
 		{fileRootKeyCopy, s.files.RootKey},
-	}
-	if s.b.Manifest != nil {
-		files = append(files, struct {
-			name string
-			data []byte
-		}{fileBundleManifest, s.b.Manifest})
+		{fileBundleManifest, s.b.Manifest},
 	}
 	for _, f := range files {
 		if err := w.file(dir, f.name, "etc/warden-agent/"+f.name, w.root, w.gid, 0o644, f.data); err != nil {
