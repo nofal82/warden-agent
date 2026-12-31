@@ -183,6 +183,9 @@ type ExecutorLink struct {
 	// every reply queued (fsynced) into the outbox. Serve calls it once,
 	// after the stream ended.
 	Drain func()
+	// Pending is the bundle manifest whose start handoff got no answer;
+	// the dispatcher sends it again (signing-and-updates R33).
+	Pending []byte
 }
 
 func (l ExecutorLink) available() func() bool {
@@ -216,6 +219,7 @@ func (l ExecutorLink) connect(ctx context.Context, box controlplane.Outbox, serv
 		},
 		Now: deps.Now, Log: logger(deps.Log),
 	})
+	d.pendBundle(l.Pending)
 	go d.Run(ctx)
 	return d.Accept
 }
@@ -268,14 +272,14 @@ func executorHealth(ctx context.Context, key []byte, outboxFull func() bool, log
 	}
 	first := &firstReply{}
 	m := ipc.NewMonitor(c, outboxFull, first.on)
-	startAndHand(ctx, m.Start, first, c, identity.ReadRootFile, log)
+	pending := startAndHand(ctx, m.Start, first, c, identity.ReadRootFile, log)
 	go m.Run(ctx)
 	drain := func() {
 		c.Stop()
 		c.Wait()
 		relay.Flush()
 	}
-	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops), Drain: drain}
+	return ExecutorLink{Available: m.Available, Client: c, Status: m, Relay: relay, Drops: HealthDrops(pipe.Drops, relay.Drops), Drain: drain, Pending: pending}
 }
 
 // caHashes is R40: the SHA-256 of each certificate in controlplane-ca.pem,

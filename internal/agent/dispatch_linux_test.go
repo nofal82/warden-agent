@@ -72,8 +72,20 @@ func (f *fakeExec) ExecuteUntil(ctx context.Context, b []byte, stop time.Time) (
 	return f.do(ctx, "until", b, stop)
 }
 
-func (f *fakeExec) InstallManifest(ctx context.Context, b []byte) (ipc.Reply, error) {
+// InstallManifestAwait is the dispatcher's INSTALL_MANIFEST (issue #133
+// security review): it waits for a late reply instead of returning
+// ErrLate, so an answer that comes after the client timeout ends the
+// re-sends. Its calls are the "manifest" ones.
+func (f *fakeExec) InstallManifestAwait(ctx context.Context, b []byte) (ipc.Reply, error) {
 	return f.do(ctx, "manifest", b, time.Time{})
+}
+
+// InstallManifest is the non-waiting step. The dispatcher must never use
+// it (a late answer would be missed and the manifest sent again after
+// acceptance, against R33); its calls are recorded apart as
+// "manifest-noawait" so a test can prove that.
+func (f *fakeExec) InstallManifest(ctx context.Context, b []byte) (ipc.Reply, error) {
+	return f.do(ctx, "manifest-noawait", b, time.Time{})
 }
 
 func (f *fakeExec) snapshot() []call {

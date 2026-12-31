@@ -39,7 +39,9 @@ var ErrStopped = errors.New("agent: stopping: no new delivery")
 type Executor interface {
 	Execute(ctx context.Context, signedEnvelope []byte) (ipc.Reply, error)
 	ExecuteUntil(ctx context.Context, signedEnvelope []byte, stop time.Time) (ipc.Reply, error)
-	InstallManifest(ctx context.Context, doc []byte) (ipc.Reply, error)
+	// InstallManifestAwait returns a late reply too, so a manifest is
+	// sent again only when the executor did not answer (R24).
+	InstallManifestAwait(ctx context.Context, doc []byte) (ipc.Reply, error)
 }
 
 // StatusRequester sends a STATUS the control plane asked for (ipc.Monitor).
@@ -309,10 +311,37 @@ func (d *Dispatcher) remember(sum [32]byte) {
 	d.doneOrder = append(d.doneOrder, sum)
 }
 
-// runTrust forwards the pending manifest, re-sending after a refusal or a
-// failed connection with the R47 backoff while it is pending (R24).
+// pendBundle makes the bundle manifest pending when its start handoff got
+// no answer (signing-and-updates R33: not finished, sent again), unless a
+// control-plane manifest is already pending: that one is newer (R24).
+func (d *Dispatcher) pendBundle(doc []byte) {
+	if len(doc) == 0 {
+		return
+	}
+	d.mu.Lock()
+	set := d.manifest == nil
+	if set {
+		d.manifest = bytes.Clone(doc)
+	}
+	d.mu.Unlock()
+	if set {
+		select {
+		case d.trustWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// runTrust forwards the pending manifest, re-sending the same bytes with
+// the R47 backoff until the executor answers (R24). Any answer ends the
+// re-sends and reaches the relay, accepted or not, a late one included; a
+// read that ended without a reply, a failed connection or an IPC protocol
+// refusal is no answer (Go reviewer round 7, item 40). Each refusal code
+// is logged when it differs from the last one, so a refusal that never
+// changes is visible without a line every 30 s.
 func (d *Dispatcher) runTrust(ctx context.Context) {
 	wait := ipc.RetryFirst
+	var logged wardenv1.IpcRefusalCode
 	for {
 		d.mu.Lock()
 		doc := d.manifest
@@ -326,14 +355,16 @@ func (d *Dispatcher) runTrust(ctx context.Context) {
 				continue
 			}
 		}
-		rep, err := d.cfg.Executor.InstallManifest(ctx, doc)
-		if ctx.Err() != nil {
+		rep, err := d.cfg.Executor.InstallManifestAwait(ctx, doc)
+		if ctx.Err() != nil || errors.Is(err, ipc.ErrStopping) {
 			return
 		}
-		// A reply, or a timeout after the frame was written: the late
-		// reply is read and reported under R28a, so it is not sent again
-		// (R24).
-		if err == nil && rep.Type != ipc.ReplyRefusal || errors.Is(err, ipc.ErrLate) {
+		if err == nil && rep.Type == ipc.ReplyRefusal && rep.Refusal != logged {
+			logged = rep.Refusal
+			logger(d.cfg.Log).Warn("agent: manifest refused by the IPC protocol; sent again", "refusal", rep.Refusal.String())
+		}
+		if err == nil && rep.Type != ipc.ReplyRefusal {
+			logged = wardenv1.IpcRefusalCode_IPC_REFUSAL_CODE_UNSPECIFIED
 			d.mu.Lock()
 			if bytes.Equal(d.manifest, doc) {
 				d.manifest = nil
