@@ -122,7 +122,14 @@ inert files and no units (R33). Remove only what it wrote:
 - `/etc/warden-agent/`;
 - `/var/lib/warden-agent/identity/` and `/var/lib/warden-agent/outbox/queue/`;
 - `/var/lib/warden-executor/` and `/etc/warden-executor/`;
-- `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`.
+- `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`;
+- any `.tmp-<hex>` file a killed installer left in `/etc/systemd/system/`
+  or `/usr/local/sbin/` (the directories above take theirs with them);
+- `/usr/local/libexec/`, only if the installer created it and it is empty
+  (`rmdir`);
+- every ACL entry granted under agent-packaging R1: on `/var/log/nginx`
+  (access and default entries) and on its `error.log` (the ACL commands
+  of agent-packaging §5.4 step 5, without the account removal).
 
 The accounts, `/var/lib/warden-agent/`, the mount point and the mounted
 image stay. Run the installer again with a new enrollment bundle, because

@@ -13,6 +13,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	wardenv1 "github.com/nofal82/warden-agent/api/proto/warden/v1"
+	"github.com/nofal82/warden-agent/internal/identity"
 	"github.com/nofal82/warden-agent/internal/trustdoc"
 )
 
@@ -476,5 +478,110 @@ func TestInstallReportsTrustBeforeLaterSteps(t *testing.T) {
 		if errors.Is(err, later) {
 			t.Errorf("trust refusal also reports %v", later)
 		}
+	}
+}
+
+// R22 (Go reviewer round 7 item 37; issue #132; AC14): an enrollment
+// bundle that carries no manifest is refused in phase A, before any
+// write, with an unchanged tree (runVariants asserts it through w.run).
+// The parser keeps the manifest optional; the installer requires it.
+func TestInstallRefusesBundleWithoutManifest(t *testing.T) {
+	t.Parallel()
+	t.Run("manifest absent", func(t *testing.T) {
+		runVariants(t, []variant{
+			{name: "manifest key deleted", setup: func(w *world) { delete(w.enroll, "manifest") }},
+			{name: "manifest key deleted, every other input valid", setup: func(w *world) {
+				delete(w.enroll, "manifest")
+				// The rest of the bundle is untouched, so only R22 can refuse.
+				if _, ok := w.enroll["token"]; !ok {
+					w.t.Fatal("fixture lost its token")
+				}
+			}},
+		}, errNoManifest)
+	})
+	// A misspelled key is not a manifest: either the strict decoder's
+	// unknown-field refusal or R22's, never an install.
+	t.Run("manifest under another key", func(t *testing.T) {
+		runVariants(t, []variant{
+			{name: "Manifest (capitalised)", setup: func(w *world) {
+				w.enroll["Manifest"] = w.enroll["manifest"]
+				delete(w.enroll, "manifest")
+			}},
+			{name: "manifests (plural)", setup: func(w *world) {
+				w.enroll["manifests"] = w.enroll["manifest"]
+				delete(w.enroll, "manifest")
+			}},
+		}, errNoManifest, identity.ErrEnrollBundle)
+	})
+	// Present but invalid: still refused at decode (step 2), unchanged tree.
+	t.Run("manifest present but invalid", func(t *testing.T) {
+		runVariants(t, []variant{
+			{name: "empty string", setup: func(w *world) { w.enroll["manifest"] = "" }},
+			{name: "JSON null", setup: func(w *world) { w.enroll["manifest"] = nil }},
+			{name: "a number", setup: func(w *world) { w.enroll["manifest"] = 1 }},
+			{name: "an object (operator injection)", setup: func(w *world) {
+				w.enroll["manifest"] = map[string]any{"$ne": ""}
+			}},
+			{name: "not base64", setup: func(w *world) { w.enroll["manifest"] = "FAKE-SIGNED-MANIFEST-123!" }},
+			{name: "unpadded base64", setup: func(w *world) {
+				w.enroll["manifest"] = base64.RawStdEncoding.EncodeToString([]byte("FAKE-SIGNED-MANIFEST-12"))
+			}},
+			{name: "URL-safe alphabet", setup: func(w *world) {
+				w.enroll["manifest"] = base64.URLEncoding.EncodeToString([]byte{0xfb, 0xff, 0xfe})
+			}},
+			{name: "non-canonical trailing bits", setup: func(w *world) { w.enroll["manifest"] = "QR==" }},
+			{name: "embedded newline", setup: func(w *world) { w.enroll["manifest"] = "RkFL\nRS0x" }},
+			{name: "32 KiB + 1 decoded", setup: func(w *world) {
+				w.enroll["manifest"] = base64.StdEncoding.EncodeToString(make([]byte, 32<<10+1))
+			}},
+		}, identity.ErrEnrollBundle)
+	})
+}
+
+// R22 is step 2 of §5.1: a bundle without a manifest is reported before
+// trust (step 3), accounts (step 4), the outbox (step 5) and markers
+// (step 6), each of which is broken here too.
+func TestInstallReportsNoManifestBeforeLaterSteps(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	delete(w.enroll, "manifest")                                                    // step 2 fails (R22)
+	w.flags[argFP] = strings.Repeat("f", 64)                                        // step 3 fails
+	w.passwd[2] = strings.Replace(w.passwd[2], "/usr/sbin/nologin", "/bin/bash", 1) // step 4 fails
+	w.outbox.separate = false                                                       // step 5 fails
+	w.build()
+	w.mkdir("etc/warden-executor", 0o700) // step 6 fails
+	err := w.run(t)
+	if !errors.Is(err, errNoManifest) {
+		t.Fatalf("install = %v, want errNoManifest (step 2 before trust)", err)
+	}
+	for _, later := range []error{errRootKey, errKeyset, errControlPlane, errCatalog, errRelease, errBinary, errAccounts, errOutbox, errPrevious, errWrite} {
+		if errors.Is(err, later) {
+			t.Errorf("R22 refusal also reports %v", later)
+		}
+	}
+}
+
+// Boundary happy path: a manifest of 1 byte and of exactly 32 KiB decoded
+// installs and is written byte for byte to bundle-manifest.
+func TestInstallAcceptsManifestAtBounds(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{1, 32 << 10} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			man := bytes.Repeat([]byte{'M'}, n)
+			w.enroll["manifest"] = base64.StdEncoding.EncodeToString(man)
+			w.build()
+			if _, _, err := w.runB(t, w.env()); err != nil {
+				t.Fatalf("install(manifest %d bytes) = %v, want nil", n, err)
+			}
+			got, err := os.ReadFile(w.path("etc/warden-agent/bundle-manifest")) // #nosec G304 -- the test's own temporary root
+			if err != nil {
+				t.Fatalf("bundle-manifest not written: %v", err)
+			}
+			if !bytes.Equal(got, man) {
+				t.Errorf("bundle-manifest = %d bytes, want the %d manifest bytes", len(got), n)
+			}
+		})
 	}
 }
