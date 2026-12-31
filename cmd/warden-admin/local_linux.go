@@ -21,6 +21,10 @@ var (
 	// errWrite: a phase B write failed; the server holds inert Warden
 	// files and no unit (R33), removed by the partial cleanup of §5.4a.
 	errWrite = errors.New("warden-admin: install stopped part-way")
+	// errNoManifest: the enrollment bundle carries no manifest (R22). It
+	// does not wrap identity.ErrEnrollBundle: the bundle is well formed,
+	// and the installer refuses what it lacks.
+	errNoManifest = errors.New("warden-admin: R22: the enrollment bundle carries no manifest")
 )
 
 // outboxFS is what R29 checks about the outbox mount point.
@@ -124,6 +128,12 @@ func phaseA(e env, args []string, s *installState) error {
 	clear(raw)
 	if err != nil {
 		return err
+	}
+	// R22: without the first signed manifest every envelope would stay
+	// refused, so the bundle is refused before any write (Go reviewer
+	// round 7, item 37).
+	if s.b.Manifest == nil {
+		return errNoManifest
 	}
 	// Step 3: trust verification, R21 steps 1–6.
 	if s.files, s.trust, err = checkTrust(e, a, s.b.ControlPlaneCADER); err != nil {

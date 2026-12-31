@@ -148,14 +148,17 @@ func (w *world) wantTree(t *testing.T) map[string]wantEntry {
 		identityRel + "/token-expires": {step: 5, mode: 0o600, agent: true, data: []byte(strconv.FormatInt(w.enroll["expires_at"].(int64), 10))},
 		queueRel:                       {step: 5, dir: true, mode: 0o700, agent: true},
 	}
-	// Absent when the bundle has no manifest (recorded decision).
-	if s, ok := w.enroll["manifest"].(string); ok {
-		man, err := base64.StdEncoding.DecodeString(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m["etc/warden-agent/bundle-manifest"] = file(4, 0o644, man)
+	// Always present: a bundle without a manifest is refused in phase A
+	// (agent-packaging R22, Go reviewer round 7 item 37; issue #132).
+	s, ok := w.enroll["manifest"].(string)
+	if !ok {
+		t.Fatal("fixture enrollment bundle carries no manifest; R22 refuses it in phase A")
 	}
+	man, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["etc/warden-agent/bundle-manifest"] = file(4, 0o644, man)
 	for _, u := range unitRels {
 		m[u] = file(6, 0o644, readFile(t, filepath.Join("..", "..", "packaging", "systemd", filepath.Base(u))))
 	}
