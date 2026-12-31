@@ -110,7 +110,29 @@ only Warden's own paths (R37):
    `/var/lib/warden-agent/`, `/etc/warden-agent/`,
    `/var/lib/warden-executor/`, `/etc/warden-executor/`,
    `/usr/local/libexec/warden/` and `/usr/local/sbin/warden-admin`.
-5. `userdel warden-agent`; `groupdel warden-ipc` (accounts last).
+5. Remove every ACL entry granted under R1, while the account still
+   exists (so no later account with the same uid inherits log access).
+   In M2 the only R1 directory is `/var/log/nginx`:
+
+   ```
+   set -eu
+   d=/var/log/nginx
+   uid=$(id -u warden-agent)
+   [ -n "$uid" ] && [ "$uid" -gt 0 ]
+   [ -d "$d" ] && [ ! -L "$d" ]
+   find "$d" -xdev -type d -exec setfacl -d -x u:"$uid" {} +
+   find "$d" -xdev \( -type d -o -type f \) -exec setfacl -x u:"$uid" {} +
+   getfacl -R -P -n -p "$d" | grep "user:$uid:" || echo clean
+   ```
+
+   The guards stop on an empty or zero uid and on a symbolic link. Default
+   entries go first, so a log rotation in between cannot create a file
+   that inherits one; then the access entries. `find` never follows
+   symbolic links. The last line must print only `clean`; otherwise remove
+   each entry it lists before going on. If the account is already gone,
+   take its uid from the `user:<uid>:` lines `getfacl -n` shows on `$d`
+   and run the same commands with that value. Only then:
+   `userdel warden-agent`; `groupdel warden-ipc` (accounts last).
 6. In the control plane, mark the server retired.
 
 ## After a refused or interrupted install (§5.4a)
@@ -128,8 +150,8 @@ inert files and no units (R33). Remove only what it wrote:
 - `/usr/local/libexec/`, only if the installer created it and it is empty
   (`rmdir`);
 - every ACL entry granted under agent-packaging R1: on `/var/log/nginx`
-  (access and default entries) and on its `error.log` (the ACL commands
-  of agent-packaging §5.4 step 5, without the account removal).
+  (access and default entries) and on its `error.log` (the commands of
+  uninstall step 5 above, without the account removal).
 
 The accounts, `/var/lib/warden-agent/`, the mount point and the mounted
 image stay. Run the installer again with a new enrollment bundle, because
